@@ -845,7 +845,9 @@ async function importFiles(fileList) {
       duration: await probeDuration(f),
     };
     try {
-      await webStore.add(rec, f, tags.picture);
+      // ファイルの中身をコピーして保存する（元のファイルを移動・変更・削除しても再生できるように）
+      const data = new Blob([await f.arrayBuffer()], { type: f.type || 'audio/mpeg' });
+      await webStore.add(rec, data, tags.picture);
       existing.add(f.name + '\u0000' + f.size);
       added++;
     } catch (e) {
@@ -1434,6 +1436,7 @@ function render() {
 /* ------------------------------------------------------------------ */
 
 let shownId = undefined;
+const REPEAT_LABEL = { off: 'しない', all: '全曲をくり返す', one: '1曲をくり返す' };
 let seeking = false;
 
 function currentTrack() {
@@ -1483,12 +1486,14 @@ function updatePlayerUI() {
   }
   $('pDur').textContent = fmtTime(dur);
   $('pShuffle').setAttribute('aria-pressed', String(state.shuffle));
-  const rep = $('pRepeat');
-  rep.setAttribute('aria-pressed', String(state.repeat !== 'off'));
-  if (rep.dataset.icon !== state.repeat) {
-    rep.dataset.icon = state.repeat;
-    rep.replaceChildren(icon(state.repeat === 'one' ? 'repeat1' : 'repeat'));
-    rep.setAttribute('aria-label', { off: 'リピートなし', all: 'すべてリピート', one: '1曲リピート' }[state.repeat]);
+  for (const rep of [$('pRepeat'), $('miniRepeat')]) {
+    rep.setAttribute('aria-pressed', String(state.repeat !== 'off'));
+    if (rep.dataset.icon !== state.repeat) {
+      rep.dataset.icon = state.repeat;
+      rep.replaceChildren(icon(state.repeat === 'one' ? 'repeat1' : 'repeat'));
+      rep.setAttribute('aria-label', 'ループ：' + REPEAT_LABEL[state.repeat]);
+      rep.title = 'ループ：' + REPEAT_LABEL[state.repeat];
+    }
   }
 }
 
@@ -2144,11 +2149,16 @@ function bindControls() {
   $('pPrev').addEventListener('click', () => engine.prev());
   $('pClose').addEventListener('click', () => history.back());
   $('pShuffle').addEventListener('click', async () => { await engine.setShuffle(!state.shuffle); saveQueue(); renderQueue(); });
-  $('pRepeat').addEventListener('click', async () => {
+  // ループ：しない → 全曲（再生中の一覧をくり返す）→ 1曲（いまの曲をくり返す）→ しない
+  const cycleRepeat = async (e) => {
+    e?.stopPropagation();
     const next = { off: 'all', all: 'one', one: 'off' }[state.repeat] || 'off';
     await engine.setRepeat(next);
     saveQueue();
-  });
+    toast('ループ：' + REPEAT_LABEL[next]);
+  };
+  $('pRepeat').addEventListener('click', cycleRepeat);
+  $('miniRepeat').addEventListener('click', cycleRepeat);
   $('pAlbum').addEventListener('click', () => {
     const t = currentTrack();
     if (t) { history.replaceState({ view: 'album', key: t.albumKey }, ''); render(); window.scrollTo(0, 0); }

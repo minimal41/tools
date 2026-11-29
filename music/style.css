@@ -253,6 +253,13 @@ body:has(.dragging) { user-select: none; -webkit-user-select: none; }
   cursor: pointer;
 }
 .mini .meta { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+/* ループのボタン（ミニプレーヤー）：しない＝薄く、する＝朱色 */
+.mini .toggle { color: var(--faint); position: relative; }
+.mini .toggle .i { width: 20px; height: 20px; }
+.mini .toggle[aria-pressed="true"] { color: var(--accent); }
+.mini .toggle[aria-pressed="true"]::after {
+  content: ''; position: absolute; bottom: 4px; left: 50%; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor;
+}
 .mini .name { font-size: 14.5px; font-weight: 500; }
 .mini .sub { font-size: 12.5px; color: var(--sub); }
 .mini-bar { position: absolute; left: 0; right: 0; top: -1px; height: 2px; background: transparent; }
