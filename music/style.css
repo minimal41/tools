@@ -304,6 +304,44 @@ body:has(.dragging) { user-select: none; -webkit-user-select: none; }
 }
 .queue .song { min-height: 54px; }
 
+/* ---------- 複数選択 ---------- */
+.play-btns > .btn.small:last-child { margin-left: auto; align-self: center; }
+.list-head .count { white-space: nowrap; }
+.sort select { max-width: 52vw; }
+.btn .i { flex: none; }
+.btn.small .i { width: 16px; height: 16px; }
+.bar-btns { margin-left: auto; display: flex; gap: 6px; }
+.section-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 22px 0 8px; }
+.section-row .section-title { margin: 0; }
+.song .check {
+  width: 24px; height: 24px; flex: none; border-radius: 50%; border: 2px solid var(--faint);
+  display: grid; place-items: center; color: transparent; transition: background .12s, border-color .12s;
+}
+.song .check .i { width: 16px; height: 16px; }
+.song.selected { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.song.selected .check { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+body.selecting .mini { display: none !important; }
+body.selecting { padding-bottom: calc(132px + var(--safe-b)); }
+.sel-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 16;
+  background: color-mix(in srgb, var(--paper) 96%, transparent);
+  backdrop-filter: saturate(1.4) blur(14px); -webkit-backdrop-filter: saturate(1.4) blur(14px);
+  border-top: 1px solid var(--line);
+  padding: 6px max(10px, calc((100vw - 960px) / 2)) calc(8px + var(--safe-b));
+  animation: up .18s ease-out;
+}
+.sel-top { display: flex; align-items: center; gap: 6px; }
+.sel-count { flex: 1; font-size: 14px; font-weight: 500; }
+.sel-actions { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; margin-top: 4px; }
+.sel-act {
+  display: flex; flex-direction: column; align-items: center; gap: 3px; border: 0; background: none; cursor: pointer;
+  padding: 6px 2px; border-radius: 8px; font-size: 11.5px; color: var(--ink); min-width: 0;
+}
+.sel-act span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.sel-act:hover:not(:disabled) { background: var(--hover); }
+.sel-act:disabled { opacity: .35; cursor: default; }
+.sel-act.danger { color: var(--accent); }
+
 /* ---------- メニュー・確認・編集 ---------- */
 .overlay { position: fixed; inset: 0; z-index: 60; }
 .overlay.sheet, .overlay.dialog { background: rgba(0, 0, 0, .38); animation: fade .15s ease; }

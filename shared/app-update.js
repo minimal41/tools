@@ -149,4 +149,5 @@ function injectStyle() {
   document.head.append(s);
 }
 
-start();
+// 更新の案内が出せなくても、ページそのものは動くように
+start().catch(() => {});

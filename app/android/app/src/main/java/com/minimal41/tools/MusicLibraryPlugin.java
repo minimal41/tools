@@ -139,6 +139,7 @@ public class MusicLibraryPlugin extends Plugin {
             MediaStore.Audio.Media.DISPLAY_NAME,
             MediaStore.Audio.Media.MIME_TYPE,
             MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DATE_MODIFIED,
             MediaStore.Audio.Media.SIZE,
             pathColumn
         };
@@ -158,6 +159,7 @@ public class MusicLibraryPlugin extends Plugin {
                 int cName = c.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME);
                 int cMime = c.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE);
                 int cAdded = c.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED);
+                int cModified = c.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED);
                 int cSize = c.getColumnIndex(MediaStore.Audio.Media.SIZE);
                 int cPath = c.getColumnIndex(pathColumn);
 
@@ -180,6 +182,8 @@ public class MusicLibraryPlugin extends Plugin {
                     t.put("fileName", str(c, cName));
                     t.put("mime", str(c, cMime));
                     t.put("added", cAdded >= 0 ? c.getLong(cAdded) : 0);
+                    // ファイルの更新日時（ミリ秒。ブラウザ版の File.lastModified とそろえる）
+                    t.put("modified", cModified >= 0 ? c.getLong(cModified) * 1000L : 0);
                     t.put("size", cSize >= 0 ? c.getLong(cSize) : 0);
                     t.put("path", str(c, cPath));
                     tracks.put(t);
