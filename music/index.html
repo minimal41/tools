@@ -50,6 +50,12 @@
       <div class="menu" id="addMenu" hidden>
         <button type="button" id="addFiles">ファイルを選んで追加</button>
         <button type="button" id="addDir">フォルダごと追加</button>
+        <fieldset class="import-order">
+          <legend>取り込む順</legend>
+          <label><input type="radio" name="importOrder" value="name" checked> 名前順</label>
+          <label><input type="radio" name="importOrder" value="mtime"> 更新日時が古い順</label>
+          <label><input type="radio" name="importOrder" value="mtimeDesc"> 更新日時が新しい順</label>
+        </fieldset>
         <button type="button" id="clearLib" class="danger">保存した曲をすべて削除</button>
       </div>
     </div>

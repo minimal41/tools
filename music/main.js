@@ -702,10 +702,16 @@ function probeDuration(blob) {
 const AUDIO_EXT = /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav|weba|webm)$/i;
 
 /**
- * ファイルの並べ方：エクスプローラーや Finder の「名前順」と同じにする。
- * フォルダごとに、中のフォルダを先に、名前の数字は数として（1, 2, 10）並べる。
- * （ブラウザからは、フォルダの画面でいま実際にどの順で表示しているかまでは分からないため）
+ * 取り込む順（「＋」のメニューで選ぶ。ブラウザに覚えておく）
+ *   name      … 名前順（エクスプローラーや Finder の名前順と同じ。数字は数として 1, 2, 10）
+ *   mtime     … 更新日時が古い順
+ *   mtimeDesc … 更新日時が新しい順
+ * どれもフォルダごとにまとめ、中のフォルダを先に並べる（フォルダ同士は名前順）。
+ * （ブラウザからは、フォルダの画面でいま実際にどの順で表示しているかまでは分からないため、ここで選ぶ）
  */
+const IMPORT_ORDERS = ['name', 'mtime', 'mtimeDesc'];
+let importOrder = (() => { try { const v = localStorage.getItem('music.importOrder'); return IMPORT_ORDERS.includes(v) ? v : 'name'; } catch { return 'name'; } })();
+
 function compareFilePath(a, b) {
   const pa = (a.webkitRelativePath || a.name).split('/');
   const pb = (b.webkitRelativePath || b.name).split('/');
@@ -714,6 +720,10 @@ function compareFilePath(a, b) {
     const aIsFile = i === pa.length - 1;
     const bIsFile = i === pb.length - 1;
     if (aIsFile !== bIsFile) return aIsFile ? 1 : -1; // フォルダが先
+    if (aIsFile && importOrder !== 'name') {
+      const d = (a.lastModified || 0) - (b.lastModified || 0);
+      if (d) return importOrder === 'mtime' ? d : -d;
+    }
     return cmp(pa[i], pb[i]);
   }
   return pa.length - pb.length;
@@ -1659,6 +1669,14 @@ function bindControls() {
   });
   $('addFiles').addEventListener('click', () => { $('addMenu').hidden = true; $('filePick').click(); });
   $('addDir').addEventListener('click', () => { $('addMenu').hidden = true; $('dirPick').click(); });
+  for (const r of document.querySelectorAll('input[name="importOrder"]')) {
+    r.checked = r.value === importOrder;
+    r.addEventListener('change', () => {
+      if (!r.checked) return;
+      importOrder = r.value;
+      try { localStorage.setItem('music.importOrder', importOrder); } catch { /* なし */ }
+    });
+  }
   $('clearLib').addEventListener('click', async () => {
     $('addMenu').hidden = true;
     if (!confirm('このブラウザに保存した曲をすべて削除しますか？（元のファイルは消えません）')) return;
