@@ -904,9 +904,35 @@ function songRow(t, list, i, { showNumber = false, showArt = true, number, showP
   return row;
 }
 
+/**
+ * 一覧の上の「再生」：いまの曲（一時停止中も）がこの一覧に入っていれば、その曲の続きから。
+ * 入っていなければ一覧の最初から。一覧の最後の曲が終わっていたら最初から。
+ */
+async function playOrResume(list) {
+  if (!list.length) return;
+  const cur = state.id ? list.findIndex((t) => t.id === state.id) : -1;
+  const atEnd = state.duration > 0 && state.position >= state.duration - 1500;
+  if (cur < 0 || (atEnd && cur === list.length - 1)) return playList(list, 0);
+  try {
+    const q = engine.queue || [];
+    const sameQueue = q.length === list.length && q.every((t, i) => t.id === list[i].id);
+    if (state.shuffle) await engine.setShuffle(false);
+    if (sameQueue && !atEnd) {
+      // 同じ並びで止まっているだけ：そのまま続きを再生
+      if (!state.playing) await engine.play();
+    } else {
+      // 並びがちがう（ほかの一覧から再生していた）：この一覧に入れ替えて、いまの曲の続きから
+      await engine.setQueue(list, atEnd ? cur + 1 : cur, { play: true, position: atEnd ? 0 : state.position });
+    }
+  } catch (e) {
+    toast('再生できませんでした：' + (e?.message || e));
+  }
+  saveQueue();
+}
+
 function playButtons(list) {
   return el('div', { class: 'play-btns' },
-    el('button', { type: 'button', class: 'btn primary', onclick: () => playList(list, 0) }, icon('play'), '再生'),
+    el('button', { type: 'button', class: 'btn primary', onclick: () => playOrResume(list) }, icon('play'), '再生'),
     el('button', { type: 'button', class: 'btn', onclick: () => playList(list, 0, { shuffle: true }) }, icon('shuffle'), 'シャッフル'),
   );
 }
