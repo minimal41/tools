@@ -153,7 +153,9 @@ function normalize(raw) {
   const title = isUnknown(raw.title) ? stripExt(raw.fileName) : raw.title;
   const artist = isUnknown(raw.artist) ? '' : raw.artist;
   const albumArtist = isUnknown(raw.albumArtist) ? '' : raw.albumArtist;
-  const album = isUnknown(raw.album) ? '' : raw.album;
+  // ブラウザ版でアルバムのタグが無い曲は、入っていたフォルダの名前をアルバム名にする（Android と同じ）
+  const folder = !raw.albumId && raw.path && raw.path.includes('/') ? raw.path.split('/').slice(-2)[0] : '';
+  const album = isUnknown(raw.album) ? folder : raw.album;
   const albumKey = raw.albumId && !raw.albumEdited ? 'a' + raw.albumId : webAlbumKey(album, artist);
   return {
     ...raw,
@@ -699,8 +701,32 @@ function probeDuration(blob) {
 
 const AUDIO_EXT = /\.(mp3|m4a|aac|ogg|oga|opus|flac|wav|weba|webm)$/i;
 
+/**
+ * ファイルの並べ方：エクスプローラーや Finder の「名前順」と同じにする。
+ * フォルダごとに、中のフォルダを先に、名前の数字は数として（1, 2, 10）並べる。
+ * （ブラウザからは、フォルダの画面でいま実際にどの順で表示しているかまでは分からないため）
+ */
+function compareFilePath(a, b) {
+  const pa = (a.webkitRelativePath || a.name).split('/');
+  const pb = (b.webkitRelativePath || b.name).split('/');
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) {
+    if (pa[i] === pb[i]) continue;
+    const aIsFile = i === pa.length - 1;
+    const bIsFile = i === pb.length - 1;
+    if (aIsFile !== bIsFile) return aIsFile ? 1 : -1; // フォルダが先
+    return cmp(pa[i], pb[i]);
+  }
+  return pa.length - pb.length;
+}
+
+/** 追加した順を表す番号（取り込むたびに増える。同じ回の中ではファイルの並び順） */
+const addedOrder = (t) => t.seq || (t.added || 0) * 1e6;
+
 async function importFiles(fileList) {
-  const files = [...fileList].filter((f) => (f.type && f.type.startsWith('audio/')) || AUDIO_EXT.test(f.name));
+  const files = [...fileList]
+    .filter((f) => (f.type && f.type.startsWith('audio/')) || AUDIO_EXT.test(f.name))
+    .sort(compareFilePath);
+  const seqBase = Date.now() * 1000;
   if (!files.length) { toast('音楽ファイルが見つかりませんでした'); return; }
   try { await navigator.storage?.persist?.(); } catch { /* なし */ }
   const existing = new Set(lib.tracks.map((t) => t.fileName + '\u0000' + t.size));
@@ -718,7 +744,7 @@ async function importFiles(fileList) {
       id: 'w' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
       title: tags.title, artist: tags.artist, album, albumArtist: tags.albumArtist,
       track: tags.track, disc: tags.disc, year: tags.year,
-      fileName: f.name, size: f.size, mime: f.type, added: Math.floor(Date.now() / 1000),
+      fileName: f.name, size: f.size, mime: f.type, added: Math.floor(Date.now() / 1000), seq: seqBase + i,
       path: f.webkitRelativePath || '', artKey, hasArt: !!tags.picture,
       duration: await probeDuration(f),
     };
@@ -777,7 +803,8 @@ function matches(t, q) {
 
 function sortedSongs(list) {
   const arr = [...list];
-  if (ui.sort === 'added') arr.sort((a, b) => (b.added || 0) - (a.added || 0) || cmp(a.title, b.title));
+  if (ui.sort === 'added') arr.sort((a, b) => addedOrder(b) - addedOrder(a) || cmp(a.path, b.path) || cmp(a.title, b.title));
+  else if (ui.sort === 'addedAsc') arr.sort((a, b) => addedOrder(a) - addedOrder(b) || cmp(a.path, b.path) || cmp(a.fileName, b.fileName) || cmp(a.title, b.title));
   else if (ui.sort === 'plays') arr.sort((a, b) => plays.get(b.id) - plays.get(a.id) || cmp(a.title, b.title));
   else if (ui.sort === 'artist') arr.sort((a, b) => cmp(a.artist || '￿', b.artist || '￿') || cmp(a.album, b.album) || (a.disc - b.disc) || (a.track - b.track) || cmp(a.title, b.title));
   return arr;
@@ -883,7 +910,7 @@ function viewSongs(q) {
   const ctx = { tracks: list };
   wrap.append(el('div', { class: 'list-head' },
     el('span', { class: 'count', text: `${list.length} 曲` }),
-    sortSelect([['title', '曲名'], ['artist', 'アーティスト'], ['plays', '再生回数が多い順'], ['added', '追加が新しい順']], ui.sort,
+    sortSelect([['title', '曲名'], ['artist', 'アーティスト'], ['plays', '再生回数が多い順'], ['added', '追加が新しい順'], ['addedAsc', mode === 'native' ? '追加した順' : '追加した順（フォルダの順）']], ui.sort,
       (v) => { ui.sort = v; localStorage.setItem('music.sort', v); render(); }),
   ));
   if (list.length) wrap.append(playButtons(list));
@@ -905,11 +932,12 @@ function viewAlbums(q) {
   const list = lib.albums.filter((a) => !q || (a.title + '\u0000' + a.artist).toLowerCase().includes(q) || a.tracks.some((t) => matches(t, q)));
   if (ui.albumSort === 'artist') list.sort((x, y) => cmp(x.artist, y.artist) || (x.year || 9999) - (y.year || 9999) || cmp(x.title, y.title));
   else if (ui.albumSort === 'plays') list.sort((x, y) => plays.album(y) - plays.album(x) || cmp(x.title, y.title));
-  else if (ui.albumSort === 'added') list.sort((x, y) => Math.max(...y.tracks.map((t) => t.added || 0)) - Math.max(...x.tracks.map((t) => t.added || 0)) || cmp(x.title, y.title));
+  else if (ui.albumSort === 'added') list.sort((x, y) => Math.max(...y.tracks.map(addedOrder)) - Math.max(...x.tracks.map(addedOrder)) || cmp(x.title, y.title));
+  else if (ui.albumSort === 'addedAsc') list.sort((x, y) => Math.min(...x.tracks.map(addedOrder)) - Math.min(...y.tracks.map(addedOrder)) || cmp(x.title, y.title));
   const wrap = el('section', { class: 'view' });
   wrap.append(el('div', { class: 'list-head' },
     el('span', { class: 'count', text: `${list.length} 枚` }),
-    sortSelect([['title', 'アルバム名'], ['artist', 'アーティスト'], ['plays', '再生回数が多い順'], ['added', '追加が新しい順']], ui.albumSort,
+    sortSelect([['title', 'アルバム名'], ['artist', 'アーティスト'], ['plays', '再生回数が多い順'], ['added', '追加が新しい順'], ['addedAsc', '追加した順']], ui.albumSort,
       (v) => { ui.albumSort = v; localStorage.setItem('music.albumSort', v); render(); }),
   ));
   const grid = el('div', { class: 'album-grid' });
