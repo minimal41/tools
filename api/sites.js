@@ -1,5 +1,5 @@
 /*
- * Making Site のサイト保存 API（Vercel サーバーレス関数）
+ * サイトメーカーのサイト保存 API（Vercel サーバーレス関数）
  *
  *   GET    /api/sites           自分のサイト一覧（html / state は含まない）
  *   GET    /api/sites?id=…      1件（html / state を含む）

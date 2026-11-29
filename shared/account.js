@@ -290,7 +290,7 @@ async function api(path, { method = 'GET', body } = {}) {
   return data;
 }
 
-/* ---------- Making Site のサイト ---------- */
+/* ---------- サイトメーカーのサイト ---------- */
 
 const enc = encodeURIComponent;
 

@@ -8,7 +8,7 @@
 | [ギター譜](guitar/) | 保存した曲の一覧（`guitar/index.html`）から、曲ごとのページ（`guitar/edit.html?id=…`）を開いて編集。TAB 譜の作成。コード・押さえ方・リズム（ストローク / アルペジオ）を選んで流し込み、カポ・再生・印刷に対応（ログイン中はアカウント、未ログインはブラウザに保存） |
 | [Music](music/) | スマホの音楽（MP3 など）をオフラインで再生。曲・アルバム・アーティスト別の一覧、ID3 タグの曲名・アーティスト・アルバム・ジャケット表示、アルバムだけの再生、バックグラウンド再生（Android アプリでは端末の音楽をすべて自動で表示） |
 | [席替え](change-seats/) | 座席表の作成（直近3回の席替えをブラウザに保存） |
-| [Making Site](makingsite/) | パーツを組み立ててホームページを作成（[minimal41/makingsite](https://github.com/minimal41/makingsite) から取り込み） |
+| [サイトメーカー](makingsite/) | パーツを組み立ててホームページを作成（[minimal41/makingsite](https://github.com/minimal41/makingsite) から取り込み） |
 | [Sheetbase](sheetbase/) | Google スプレッドシートをデータベースにするサーバー |
 
 ## Android アプリ（APK）
@@ -94,13 +94,13 @@ npm run apk        # → app/android/app/build/outputs/apk/debug/app-debug.apk
 
 ログイン・パスワード再設定は **`login.html`**、新規登録は **`signup.html`** で行います（Tools のホームや各ツールからリンクしています）。
 `?next=…` を付けて開くと、ログイン・登録のあとそのページへもどります。
-各ツールは `shared/account.js` を読み込んでログイン状態を共有します（Making Site 側にはログイン画面はありません）。
+各ツールは `shared/account.js` を読み込んでログイン状態を共有します（サイトメーカー側にはログイン画面はありません）。
 
 | 役割 | 使うもの |
 | --- | --- |
 | アカウント（メール / パスワード） | Firebase Authentication |
 | ユーザー情報（`users/{uid}`: email, displayName, createdAt, lastLoginAt） | Cloud Firestore |
-| Making Site のサイト | Vercel（`api/sites.js` → Postgres の `sites` テーブル） |
+| サイトメーカーのサイト | Vercel（`api/sites.js` → Postgres の `sites` テーブル） |
 | チェックリスト | Cloud Firestore（`users/{uid}/checklists/{id}`。`firestore.rules` で本人だけが読み書きできる） |
 | ギター譜 | Cloud Firestore（`users/{uid}/guitarTabs/{id}`。曲の中身は `data` に JSON 文字列で保存） |
 | スライド | Vercel（`api/decks.js` → Postgres の `decks` テーブル） |

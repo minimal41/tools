@@ -1,7 +1,7 @@
 /*
  * Vercel の Postgres（Vercel Marketplace の Neon）への接続。
  * Vercel で Storage を接続すると DATABASE_URL（または POSTGRES_URL）が自動で設定される。
- * テーブル（sites: Making Site / decks: スライド / fonts・font_chunks: スライドに追加したフォント）は最初のリクエストで自動作成する。
+ * テーブル（sites: サイトメーカー / decks: スライド / fonts・font_chunks: スライドに追加したフォント）は最初のリクエストで自動作成する。
  */
 const { Pool } = require('pg');
 
