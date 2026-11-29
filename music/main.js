@@ -181,6 +181,65 @@ const albumOrder = {
   },
 };
 
+/* ---------- プレイリスト（この端末・ブラウザに保存） ---------- */
+
+const playlists = {
+  list: (() => {
+    try {
+      const v = JSON.parse(localStorage.getItem('music.playlists') || '[]');
+      return Array.isArray(v) ? v.filter((p) => p && p.id && Array.isArray(p.ids)) : [];
+    } catch { return []; }
+  })(),
+  save() {
+    try { localStorage.setItem('music.playlists', JSON.stringify(this.list)); }
+    catch { toast('プレイリストを保存できませんでした'); }
+  },
+  get(id) { return this.list.find((p) => p.id === id) || null; },
+  /** 中の曲（消えた曲は飛ばす） */
+  tracks(pl) { return pl.ids.map((id) => lib.byId.get(id)).filter(Boolean); },
+  create(name, ids = []) {
+    const pl = { id: 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, ids: [...new Set(ids)], created: Date.now(), updated: Date.now() };
+    this.list.push(pl);
+    this.save();
+    return pl;
+  },
+  rename(id, name) { const pl = this.get(id); if (pl) { pl.name = name; pl.updated = Date.now(); this.save(); } },
+  remove(id) { this.list = this.list.filter((p) => p.id !== id); this.save(); },
+  /** 曲を最後に足す（すでに入っている曲は足さない）。足した数を返す */
+  add(id, ids) {
+    const pl = this.get(id);
+    if (!pl) return 0;
+    const have = new Set(pl.ids);
+    const fresh = ids.filter((x) => !have.has(x) && (have.add(x), true));
+    pl.ids.push(...fresh);
+    pl.updated = Date.now();
+    this.save();
+    return fresh.length;
+  },
+  removeTracks(id, ids) {
+    const pl = this.get(id);
+    if (!pl) return;
+    const drop = new Set(ids);
+    pl.ids = pl.ids.filter((x) => !drop.has(x));
+    pl.updated = Date.now();
+    this.save();
+  },
+  setIds(id, ids) {
+    const pl = this.get(id);
+    if (!pl) return;
+    // 一覧に出ていない（いまは端末に無い）曲は、元の位置関係のまま後ろに残す
+    const shown = new Set(ids);
+    pl.ids = [...ids, ...pl.ids.filter((x) => !shown.has(x))];
+    pl.updated = Date.now();
+    this.save();
+  },
+  nextName() {
+    let n = this.list.length + 1;
+    while (this.list.some((p) => p.name === `プレイリスト ${n}`)) n++;
+    return `プレイリスト ${n}`;
+  },
+};
+
 /** 並べ替えた順があればそれに合わせる（あとから増えた曲は元の順で最後に） */
 function applyAlbumOrder(a) {
   const ids = albumOrder.get(a.key);
@@ -821,6 +880,7 @@ const ui = {
   sort: localStorage.getItem('music.sort') || 'title',
   albumSort: localStorage.getItem('music.albumSort') || 'title',
   editAlbum: null, // 並べ替え中のアルバム
+  editPlaylist: null, // 並べ替え中のプレイリスト
 };
 
 function routeState() {
@@ -1056,6 +1116,7 @@ function backBar(label, extra) {
 /* ---------- アルバムの曲の並べ替え ---------- */
 
 function saveAlbumOrder(a, ids) {
+  if (a.saveOrder) { a.saveOrder(ids); return; } // プレイリスト
   albumOrder.set(a.key, ids);
   const byId = new Map(a.tracks.map((t) => [t.id, t]));
   a.tracks = ids.map((id) => byId.get(id)).filter(Boolean);
@@ -1239,20 +1300,124 @@ function viewArtist(key) {
   return wrap;
 }
 
+/* ---------- プレイリストの画面 ---------- */
+
+/** プレイリストの絵：ちがうアルバムが 4 つ以上あれば 4 枚を並べ、なければ 1 枚目のジャケット */
+function playlistArt(tracks, cls) {
+  const firsts = [];
+  const seen = new Set();
+  for (const t of tracks) {
+    if (seen.has(t.albumKey)) continue;
+    seen.add(t.albumKey);
+    firsts.push(t);
+    if (firsts.length === 4) break;
+  }
+  if (firsts.length < 4) {
+    if (tracks.length) return artBox(tracks[0], cls);
+    const box = el('div', { class: 'art ' + cls });
+    box.style.setProperty('--h', 230);
+    box.append(icon('playlist'));
+    return box;
+  }
+  return el('div', { class: 'art mosaic ' + cls }, ...firsts.map((t) => artBox(t, 'tile')));
+}
+
+function viewPlaylists(q) {
+  const list = playlists.list.filter((pl) => !q || pl.name.toLowerCase().includes(q));
+  const wrap = el('section', { class: 'view' });
+  wrap.append(el('div', { class: 'list-head' },
+    el('span', { class: 'count', text: `${list.length} 件` }),
+    el('button', { type: 'button', class: 'btn small primary', onclick: () => newPlaylist([]) }, icon('plus'), '新しいプレイリスト'),
+  ));
+  if (!playlists.list.length) {
+    wrap.append(el('div', { class: 'empty' },
+      el('p', { class: 'big', text: 'プレイリストはまだありません。' }),
+      el('p', { text: '「新しいプレイリスト」で作るか、曲の「⋮」→「プレイリストに追加」から作れます。複数の曲を「選択」してまとめて入れることもできます。' }),
+    ));
+    return wrap;
+  }
+  const ul = el('div', { class: 'songs' });
+  for (const pl of list) {
+    const tracks = playlists.tracks(pl);
+    const total = tracks.reduce((n, t) => n + (t.duration || 0), 0);
+    ul.append(el('button', { type: 'button', class: 'song playlist-row', onclick: () => go({ view: 'playlist', key: pl.id }) },
+      playlistArt(tracks, 'sm'),
+      el('span', { class: 'meta' },
+        el('span', { class: 'name', text: pl.name }),
+        el('span', { class: 'sub', text: [`${tracks.length} 曲`, total ? fmtTotal(total) : ''].filter(Boolean).join(' ・ ') }),
+      ),
+      el('span', { class: 'chev' }, icon('chev')),
+    ));
+  }
+  wrap.append(ul);
+  return wrap;
+}
+
+function viewPlaylist(key) {
+  const pl = playlists.get(key);
+  const wrap = el('section', { class: 'view detail' });
+  if (!pl) { wrap.append(backBar('プレイリスト'), el('p', { class: 'empty', text: 'プレイリストが見つかりません。' })); return wrap; }
+  const tracks = playlists.tracks(pl);
+  const total = tracks.reduce((n, t) => n + (t.duration || 0), 0);
+  const editing = ui.editPlaylist === key;
+  const rerender = () => { const y = window.scrollY; render(); window.scrollTo(0, y); };
+  wrap.append(
+    backBar('プレイリスト', el('span', { class: 'bar-btns' },
+      !editing && tracks.length ? selectButton() : null,
+      tracks.length > 1 ? el('button', {
+        type: 'button', class: 'btn small' + (editing ? ' primary' : ''),
+        onclick: () => { ui.editPlaylist = editing ? null : key; rerender(); },
+      }, editing ? '完了' : '並べ替え') : null,
+      editing ? null : el('button', {
+        type: 'button', class: 'icon-btn', 'aria-label': 'プレイリストのメニュー',
+        onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openPlaylistMenu(pl, r.right, r.bottom); },
+      }, icon('more')),
+    )),
+    el('div', { class: 'album-hero' },
+      playlistArt(tracks, 'hero'),
+      el('div', { class: 'hero-text' },
+        el('h2', { text: pl.name }),
+        el('p', { class: 'sub', text: [`${tracks.length} 曲`, total ? fmtTotal(total) : ''].filter(Boolean).join(' ・ ') }),
+        tracks.length ? playButtons(tracks) : null,
+      ),
+    ),
+  );
+  if (!tracks.length) {
+    wrap.append(el('p', { class: 'empty', text: '曲がまだありません。曲の「⋮」→「プレイリストに追加」で入れられます。' }));
+    return wrap;
+  }
+  if (editing) {
+    const adapter = {
+      key: 'p:' + key, tracks, artist: null,
+      saveOrder(ids) { playlists.setIds(key, ids); this.tracks = playlists.tracks(playlists.get(key)); },
+    };
+    wrap.append(el('div', { class: 'edit-head' }, el('p', { text: '≡ をドラッグするか ▲▼ で曲の順番を変えられます。この順で再生されます。' })), editList(adapter));
+    return wrap;
+  }
+  const ul = el('div', { class: 'songs' });
+  const ctx = { tracks };
+  tracks.forEach((t, i) => ul.append(songRow(t, ctx, i)));
+  wrap.append(ul);
+  return wrap;
+}
+
 function render() {
   const st = routeState();
   const main = $('view');
   const q = ui.query.trim().toLowerCase();
-  const detail = st.view === 'album' || st.view === 'artist';
+  const detail = st.view === 'album' || st.view === 'artist' || st.view === 'playlist';
   document.body.classList.toggle('in-detail', detail);
   for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab));
 
   if (st.view !== 'album' || st.key !== ui.editAlbum) ui.editAlbum = null;
+  if (st.view !== 'playlist' || st.key !== ui.editPlaylist) ui.editPlaylist = null;
   if (sel.active && !st.select) { sel.active = false; sel.ids.clear(); }
   let v;
   if (st.view === 'album') v = viewAlbum(st.key);
   else if (st.view === 'artist') v = viewArtist(st.key);
+  else if (st.view === 'playlist') v = viewPlaylist(st.key);
   else if (!lib.tracks.length) v = emptyState();
+  else if (ui.tab === 'playlists') v = viewPlaylists(q);
   else if (ui.tab === 'albums') v = viewAlbums(q);
   else if (ui.tab === 'artists') v = viewArtists(q);
   else v = viewSongs(q);
@@ -1433,6 +1598,14 @@ function openSongMenu(t, { x, y, inQueue = false } = {}) {
     st.view === 'album' && st.key === t.albumKey ? null : menuItem('album', 'アルバムを開く', () => go({ view: 'album', key: t.albumKey })),
     st.view === 'artist' && st.key === artistKey ? null
       : lib.artistByKey.has(artistKey) ? menuItem('person', 'アーティストを開く', () => go({ view: 'artist', key: artistKey })) : null,
+    menuItem('playlist-add', 'プレイリストに追加', () => openPlaylistPicker([t])),
+    !inQueue && st.view === 'playlist' && playlists.get(st.key)?.ids.includes(t.id)
+      ? menuItem('queue-remove', 'このプレイリストから外す', () => {
+        playlists.removeTracks(st.key, [t.id]);
+        rerenderKeepScroll();
+        toast(`「${t.title}」をプレイリストから外しました`);
+      })
+      : null,
     inQueue ? null : menuItem('select', '選択（複数の曲をまとめて操作）', () => enterSelect([t.id])),
     menuItem('edit', '曲の情報を編集', () => openEditor(t)),
     menuItem('trash', mode === 'native' ? 'スマホから削除' : 'この曲を削除', () => deleteTrack(t), true),
@@ -1649,8 +1822,16 @@ function renderSelectBar() {
       act('play', '再生', () => { const ts = selectedTracks(); exitSelect(); playList(ts, 0); }),
       act('next-up', '次に再生', () => { const ts = selectedTracks(); exitSelect(); addToQueue(ts, true); }),
       act('queue-add', 'キューへ', () => { const ts = selectedTracks(); exitSelect(); addToQueue(ts, false); }),
+      act('playlist-add', 'リストへ', () => openPlaylistPicker(selectedTracks(), { thenExitSelect: true })),
       act('edit', '編集', () => openBulkEditor(selectedTracks())),
-      act('trash', '削除', () => deleteTracks(selectedTracks()), 'danger'),
+      routeState().view === 'playlist'
+        ? act('queue-remove', '外す', () => {
+          const ts = selectedTracks();
+          playlists.removeTracks(routeState().key, ts.map((t) => t.id));
+          exitSelect();
+          toast(`${ts.length} 曲をプレイリストから外しました`);
+        }, 'danger')
+        : act('trash', '削除', () => deleteTracks(selectedTracks()), 'danger'),
     ),
   );
   bar.hidden = false;
@@ -1741,6 +1922,101 @@ async function deleteTracks(tracks) {
   afterLibraryChange();
   saveQueue();
   toast(`${what}を削除しました`);
+}
+
+/* ---------- プレイリストの作成・追加・名前・削除 ---------- */
+
+/** 名前などを入れてもらう。OK なら入力した文字、キャンセルなら null */
+function promptDialog({ title, value = '', ok = 'OK', placeholder = '' }) {
+  return new Promise((resolve) => {
+    let answer = null;
+    const input = el('input', { type: 'text', value, placeholder, autocomplete: 'off', maxlength: '100', 'aria-label': title });
+    const form = el('form', {
+      class: 'dialog-box', 'aria-label': title,
+      onsubmit: (e) => {
+        e.preventDefault();
+        const v = input.value.trim();
+        if (!v) { input.focus(); return; }
+        answer = v;
+        closeOverlay();
+      },
+    },
+      el('h3', { text: title }),
+      el('label', { class: 'field' }, input),
+      el('div', { class: 'dialog-btns' },
+        el('button', { type: 'button', class: 'btn', onclick: () => closeOverlay() }, 'キャンセル'),
+        el('button', { type: 'submit', class: 'btn primary' }, ok),
+      ),
+    );
+    openOverlay(form, { kind: 'dialog', onClose: () => resolve(answer) });
+    input.focus();
+    input.select();
+  });
+}
+
+async function newPlaylist(tracks, { open = true } = {}) {
+  const name = await promptDialog({ title: '新しいプレイリスト', value: playlists.nextName(), ok: '作成' });
+  if (!name) return null;
+  const pl = playlists.create(name, tracks.map((t) => t.id));
+  if (tracks.length) toast(`「${name}」を作って ${pl.ids.length} 曲を入れました`);
+  else toast(`「${name}」を作りました`);
+  if (open) go({ view: 'playlist', key: pl.id });
+  else rerenderKeepScroll();
+  return pl;
+}
+
+/** どのプレイリストに入れるか選ぶ */
+function openPlaylistPicker(tracks, { thenExitSelect = false } = {}) {
+  if (!tracks.length) return;
+  const done = () => { if (thenExitSelect) exitSelect(); };
+  const label = tracks.length === 1 ? `「${tracks[0].title}」` : `${tracks.length} 曲`;
+  const items = playlists.list
+    .slice()
+    .sort((a, b) => (b.updated || 0) - (a.updated || 0))
+    .map((pl) => menuItem('playlist', `${pl.name}（${playlists.tracks(pl).length}）`, () => {
+      const n = playlists.add(pl.id, tracks.map((t) => t.id));
+      const skipped = tracks.length - n;
+      toast(n ? `「${pl.name}」に ${n} 曲を入れました` + (skipped ? `（${skipped} 曲は入っています）` : '') : `「${pl.name}」にはもう入っています`);
+      if (routeState().view === 'playlist' && routeState().key === pl.id) rerenderKeepScroll();
+      done();
+    }));
+  const menu = el('div', { class: 'song-menu', role: 'menu', 'aria-label': 'プレイリストに追加' },
+    el('div', { class: 'menu-head' }, el('span', { class: 'meta' },
+      el('span', { class: 'name', text: 'プレイリストに追加' }),
+      el('span', { class: 'sub', text: label }),
+    )),
+    menuItem('plus', '新しいプレイリスト…', async () => { await newPlaylist(tracks, { open: false }); done(); }),
+    ...items,
+  );
+  openOverlay(menu, { kind: 'sheet' });
+  menu.querySelector('.menu-item')?.focus({ preventScroll: true });
+}
+
+function openPlaylistMenu(pl, x, y) {
+  const menu = el('div', { class: 'song-menu', role: 'menu', 'aria-label': pl.name },
+    el('div', { class: 'menu-head' }, el('span', { class: 'meta' }, el('span', { class: 'name', text: pl.name }))),
+    menuItem('next-up', '次に再生', () => addToQueue(playlists.tracks(pl), true)),
+    menuItem('queue-add', '再生キューに追加', () => addToQueue(playlists.tracks(pl), false)),
+    menuItem('edit', '名前を変更', async () => {
+      const name = await promptDialog({ title: 'プレイリストの名前', value: pl.name, ok: '変更' });
+      if (name) { playlists.rename(pl.id, name); rerenderKeepScroll(); }
+    }),
+    menuItem('trash', 'プレイリストを削除', async () => {
+      const ok = await confirmDialog({ title: 'プレイリストを削除しますか？', body: `「${pl.name}」を削除します。中の曲そのものは消えません。`, ok: '削除', danger: true });
+      if (!ok) return;
+      playlists.remove(pl.id);
+      toast(`「${pl.name}」を削除しました`);
+      history.back();
+    }, true),
+  );
+  const wide = window.matchMedia('(min-width: 600px) and (pointer: fine)').matches;
+  const layer = openOverlay(menu, { kind: wide ? 'pop' : 'sheet' });
+  if (layer.classList.contains('pop')) {
+    const r = menu.getBoundingClientRect();
+    menu.style.left = Math.max(8, Math.min(x - r.width, window.innerWidth - r.width - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) + 'px';
+  }
+  menu.querySelector('.menu-item')?.focus({ preventScroll: true });
 }
 
 function renderQueue() {
