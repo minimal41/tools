@@ -99,6 +99,19 @@ jobs:
             cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/tools.apk"
           fi
 
+      - name: web.json にアプリ本体（APK）の情報を足す
+        run: |
+          node -e '
+            const fs = require("fs");
+            const [json, apk] = process.argv.slice(1);
+            const v = JSON.parse(fs.readFileSync(json, "utf8"));
+            const sha = require("crypto").createHash("sha256").update(fs.readFileSync(apk)).digest("hex");
+            const run = process.env.GITHUB_RUN_NUMBER;
+            Object.assign(v, { apk: "tools.apk", apkSha256: sha, apkSize: fs.statSync(apk).size, versionCode: Number(run), versionName: "1.0." + run });
+            fs.writeFileSync(json, JSON.stringify(v));
+          ' "$RUNNER_TEMP/web.json" "$RUNNER_TEMP/tools.apk"
+          cat "$RUNNER_TEMP/web.json"
+
       - uses: actions/upload-artifact@v4
         with:
           name: tools-apk

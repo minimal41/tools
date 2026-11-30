@@ -3,7 +3,11 @@ package com.minimal41.tools;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import androidx.core.content.FileProvider;
 import android.os.Handler;
 import android.os.Looper;
 import com.getcapacitor.JSObject;
@@ -56,7 +60,12 @@ public class AppUpdatePlugin extends Plugin {
     private String bundledVersion = "";
     private String bundledNativeHash = "";
     private String running = "";              // いま表示しているページの版
-    private boolean nativeUpdate = false;     // アプリ本体（APK）の更新がある
+    private String bundledApkHash = "";
+    private boolean nativeUpdate = false;     // Android 側の仕組みが変わった（ページの更新を取り込めない）
+    private boolean apkUpdate = false;        // アプリ本体（APK）の新しい版がある（アイコンなどの変更も含む）
+    private String remoteVersionName = null;
+    private JSONObject remoteManifest = null;
+    private volatile boolean installing = false;
     private String remoteVersion = null;
     private volatile boolean checking = false;
     private long lastCheck = 0;
@@ -108,9 +117,40 @@ public class AppUpdatePlugin extends Plugin {
             JSONObject v = new JSONObject(new String(readAll(in), "UTF-8"));
             bundledVersion = v.optString("version", "");
             bundledNativeHash = v.optString("nativeHash", "");
+            bundledApkHash = v.optString("apkHash", "");
         } catch (Exception e) {
             bundledVersion = "";
             bundledNativeHash = "";
+            bundledApkHash = "";
+        }
+    }
+
+    /** アプリに入っている版の情報（app-version.json）の apkHash。バックグラウンドの確認でも使う */
+    static String bundledApkHash(Context ctx) {
+        try (InputStream in = ctx.getAssets().open("public/app-version.json")) {
+            return new JSONObject(new String(readAll(in), "UTF-8")).optString("apkHash", "");
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** 公開している最新の版の情報（web.json） */
+    static JSONObject fetchManifest(String url) throws Exception {
+        return new JSONObject(new String(get(url + "?t=" + System.currentTimeMillis()), "UTF-8"));
+    }
+
+    /** web.json の内容が、いま入っているアプリ本体より新しい APK を指しているか */
+    static boolean isApkNewer(JSONObject m, String ownApkHash) {
+        String h = m.optString("apkHash", "");
+        return !h.isEmpty() && !ownApkHash.isEmpty() && !h.equals(ownApkHash);
+    }
+
+    static String versionName(Context ctx) {
+        try {
+            PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            return pi.versionName != null ? pi.versionName : "";
+        } catch (Exception e) {
+            return "";
         }
     }
 
@@ -173,6 +213,109 @@ public class AppUpdatePlugin extends Plugin {
         }
     }
 
+    /**
+     * 新しいアプリ本体（APK）をダウンロードして、Android のインストール画面を開く。
+     * ダウンロード中は "apkProgress" イベント { received, total } で進み具合を知らせる。
+     * 結果：{ started: true }（インストール画面を開いた）/ { needsPermission: true }（「この提供元のアプリを許可」が必要）
+     */
+    @PluginMethod
+    public void installApk(PluginCall call) {
+        if (installing) {
+            call.reject("ダウンロード中です。");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getContext().getPackageManager().canRequestPackageInstalls()) {
+            // Tools からのインストールを許可する設定画面を開く（許可したら、もう一度押してもらう）
+            try {
+                Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getContext().getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i);
+            } catch (Exception ignored) {}
+            JSObject r = new JSObject();
+            r.put("needsPermission", true);
+            call.resolve(r);
+            return;
+        }
+        installing = true;
+        worker.execute(() -> {
+            try {
+                JSONObject m = remoteManifest != null ? remoteManifest : fetchManifest(manifestUrl());
+                String apkUrl = new URL(new URL(manifestUrl()), m.optString("apk", "tools.apk")).toString();
+                File dir = new File(getContext().getCacheDir(), "apk");
+                dir.mkdirs();
+                File apk = new File(dir, "tools-update.apk");
+                downloadTo(apkUrl, apk, m.optString("apkSha256", ""));
+                main.post(() -> {
+                    installing = false;
+                    try {
+                        Uri uri = FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", apk);
+                        Intent i = new Intent(Intent.ACTION_VIEW);
+                        i.setDataAndType(uri, "application/vnd.android.package-archive");
+                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                        getContext().startActivity(i);
+                        JSObject r = new JSObject();
+                        r.put("started", true);
+                        call.resolve(r);
+                    } catch (Exception e) {
+                        call.reject("インストール画面を開けませんでした: " + e.getMessage(), e);
+                    }
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    installing = false;
+                    call.reject("ダウンロードできませんでした: " + (e.getMessage() == null ? e.toString() : e.getMessage()), e);
+                });
+            }
+        });
+    }
+
+    /** ファイルにダウンロード（進み具合を知らせ、sha256 があれば確かめる） */
+    private void downloadTo(String url, File out, String sha256) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        c.setConnectTimeout(15_000);
+        c.setReadTimeout(60_000);
+        c.setInstanceFollowRedirects(true);
+        try {
+            int code = c.getResponseCode();
+            if (code != 200) throw new Exception("サーバーの応答 " + code);
+            long total = c.getContentLengthLong();
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            long received = 0;
+            long lastNotify = 0;
+            try (InputStream in = c.getInputStream(); OutputStream os = new FileOutputStream(out)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    os.write(buf, 0, n);
+                    md.update(buf, 0, n);
+                    received += n;
+                    long now = System.currentTimeMillis();
+                    if (now - lastNotify > 250) {
+                        lastNotify = now;
+                        JSObject p = new JSObject();
+                        p.put("received", received);
+                        p.put("total", total);
+                        notifyListeners("apkProgress", p);
+                    }
+                }
+            }
+            if (!sha256.isEmpty()) {
+                StringBuilder hex = new StringBuilder();
+                for (byte b : md.digest()) hex.append(String.format("%02x", b));
+                if (!hex.toString().equalsIgnoreCase(sha256)) {
+                    out.delete();
+                    throw new Exception("ダウンロードしたデータが壊れています。もう一度お試しください。");
+                }
+            }
+            JSObject p = new JSObject();
+            p.put("received", received);
+            p.put("total", received);
+            notifyListeners("apkProgress", p);
+        } finally {
+            c.disconnect();
+        }
+    }
+
     private JSObject info() {
         SharedPreferences p = prefs();
         String installed = p.getString("installed_version", null);
@@ -182,6 +325,10 @@ public class AppUpdatePlugin extends Plugin {
         r.put("remote", remoteVersion);
         r.put("readyToApply", installed != null && !installed.equals(running));
         r.put("nativeUpdate", nativeUpdate);
+        r.put("apkUpdate", apkUpdate || nativeUpdate);
+        r.put("versionName", versionName(getContext()));
+        r.put("remoteVersionName", remoteVersionName);
+        r.put("installing", installing);
         r.put("apkPage", apkPage());
         r.put("checking", checking);
         r.put("lastCheck", lastCheck);
@@ -201,11 +348,14 @@ public class AppUpdatePlugin extends Plugin {
             String error = null;
             boolean downloaded = false;
             try {
-                JSONObject m = new JSONObject(new String(get(manifestUrl() + "?t=" + System.currentTimeMillis()), "UTF-8"));
+                JSONObject m = fetchManifest(manifestUrl());
                 String version = m.optString("version", "");
                 String nativeHash = m.optString("nativeHash", "");
                 remoteVersion = version;
+                remoteManifest = m;
+                remoteVersionName = m.optString("versionName", null);
                 nativeUpdate = !nativeHash.isEmpty() && !bundledNativeHash.isEmpty() && !nativeHash.equals(bundledNativeHash);
+                apkUpdate = isApkNewer(m, bundledApkHash);
                 SharedPreferences p = prefs();
                 Set<String> bad = p.getStringSet("bad_versions", new HashSet<>());
                 String installed = p.getString("installed_version", null);
@@ -289,7 +439,7 @@ public class AppUpdatePlugin extends Plugin {
         return dest;
     }
 
-    private static byte[] get(String url) throws Exception {
+    static byte[] get(String url) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setConnectTimeout(15_000);
         c.setReadTimeout(60_000);
@@ -306,7 +456,7 @@ public class AppUpdatePlugin extends Plugin {
         }
     }
 
-    private static byte[] readAll(InputStream in) throws Exception {
+    static byte[] readAll(InputStream in) throws Exception {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[64 * 1024];
         int n;

@@ -19,6 +19,8 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AppUpdatePlugin.class); // ページの自動更新
         super.onCreate(savedInstanceState);
         openFromIntent(getIntent());
+        // アプリ本体の新しい版を、ときどき裏で確かめて通知する
+        UpdateCheckWorker.schedule(this);
 
         // 戻るボタン：ページの履歴があれば戻る。なければアプリを閉じずに裏へ回す（音楽はそのまま流れる）
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -41,11 +43,21 @@ public class MainActivity extends BridgeActivity {
         openFromIntent(intent);
     }
 
-    /** ウィジェット・通知から開いたときは Music のページを出す（すでに開いていればそのまま） */
+    /**
+     * ウィジェット・再生の通知から開いたときは Music のページを出す（すでに開いていればそのまま）。
+     * 更新の通知から開いたときは Tools のホームを出し、そのまま更新に進む（?app-update=1）。
+     */
     private void openFromIntent(Intent intent) {
-        if (intent == null || !"music".equals(intent.getStringExtra(EXTRA_OPEN)) || getBridge() == null) return;
-        intent.removeExtra(EXTRA_OPEN);
+        if (intent == null || getBridge() == null) return;
+        String open = intent.getStringExtra(EXTRA_OPEN);
         WebView webView = getBridge().getWebView();
+        if ("update".equals(open)) {
+            intent.removeExtra(EXTRA_OPEN);
+            webView.post(() -> webView.loadUrl(getBridge().getLocalUrl() + "/index.html?app-update=1"));
+            return;
+        }
+        if (!"music".equals(open)) return;
+        intent.removeExtra(EXTRA_OPEN);
         webView.post(() -> {
             String url = webView.getUrl();
             if (url != null && url.contains("/music/")) return;

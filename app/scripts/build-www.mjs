@@ -37,6 +37,8 @@ copyFileSync(join(here, '..', 'node_modules', '@capacitor', 'core', 'dist', 'cap
  *   version    … ページの中身から作る番号（中身が同じなら同じ）
  *   nativeHash … Android 側の仕組み（Java・マニフェスト・Gradle・Capacitor）から作る番号。
  *                これが違う版のページは、アプリに取り込まず「アプリの更新があります」と知らせる。
+ *   apkHash    … アプリ本体（APK）全体から作る番号（上に加えてアイコン・ウィジェットなどの res も）。
+ *                これが違えば、ページは取り込めても「アプリ本体の新しいバージョンがあります」と知らせる。
  */
 function listFiles(dir, base = dir) {
   const files = [];
@@ -70,6 +72,14 @@ const nativeFiles = [
 ];
 const nativeHash = hashFiles(appDir, nativeFiles);
 
-writeFileSync(join(out, 'app-version.json'), JSON.stringify({ version, nativeHash, builtAt: new Date().toISOString() }) + '\n');
+const apkFiles = [
+  ...nativeFiles,
+  ...listFiles(join(appDir, 'android', 'app', 'src', 'main', 'res')).map((f) => 'android/app/src/main/res/' + f),
+  'android/build.gradle',
+  'capacitor.config.json',
+];
+const apkHash = hashFiles(appDir, apkFiles);
+
+writeFileSync(join(out, 'app-version.json'), JSON.stringify({ version, nativeHash, apkHash, builtAt: new Date().toISOString() }) + '\n');
 
 console.log('www を作成しました:', out, '（版', version, '／ Android 側', nativeHash + '）');
