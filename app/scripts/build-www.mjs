@@ -74,7 +74,8 @@ const nativeHash = hashFiles(appDir, nativeFiles);
 
 const apkFiles = [
   ...nativeFiles,
-  ...listFiles(join(appDir, 'android', 'app', 'src', 'main', 'res')).map((f) => 'android/app/src/main/res/' + f),
+  // res/xml/config.xml は Capacitor が作るファイル（git に入っていない）なので数えない
+  ...listFiles(join(appDir, 'android', 'app', 'src', 'main', 'res')).filter((f) => f !== 'xml/config.xml').map((f) => 'android/app/src/main/res/' + f),
   'android/build.gradle',
   'capacitor.config.json',
 ];
