@@ -2120,16 +2120,110 @@ async function requestPermission() {
 /* はじめに                                                              */
 /* ------------------------------------------------------------------ */
 
+/**
+ * タブ（曲・アルバム・アーティスト・プレイリスト）を切り替える。
+ * dir：スワイプで切り替えたときの向き（1＝右のタブへ、-1＝左のタブへ）。新しい一覧をその向きから滑り込ませる
+ */
+function switchTab(tab, dir = 0) {
+  ui.tab = tab;
+  localStorage.setItem('music.tab', ui.tab);
+  if (routeState().view || routeState().select) history.replaceState({}, ''); // 選択モードも終わる
+  render();
+  window.scrollTo(0, 0);
+  const btn = document.querySelector(`.tabs button[data-tab="${tab}"]`);
+  btn?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (dir && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    $('view').animate(
+      [{ transform: `translateX(${dir * 48}px)`, opacity: 0 }, { transform: 'none', opacity: 1 }],
+      { duration: 200, easing: 'cubic-bezier(.2,.7,.3,1)' },
+    );
+  }
+}
+
+/**
+ * スマホ：一覧を左右にスワイプしてタブを移動する。
+ * 左へスワイプ＝右のタブ（曲 → アルバム → アーティスト → プレイリスト）、右へスワイプ＝左のタブ。
+ * 指に合わせて一覧が動き、少し動かしただけ・縦のスクロールのときは切り替えない。
+ */
+function bindTabSwipe() {
+  const view = $('view');
+  const tabs = () => [...document.querySelectorAll('.tabs button')].map((b) => b.dataset.tab);
+  const EDGE = 24; // 画面の端は Android の「戻る」ジェスチャーに使われるので反応しない
+  let g = null; // { x, y, t, lock: null | 'x' | 'y', dx }
+
+  const usable = (target) => {
+    if (document.body.classList.contains('in-detail') || document.body.classList.contains('player-open')) return false;
+    if (overlay || sel.active || ui.editAlbum || ui.editPlaylist) return false;
+    // 一覧が短いときの下の空いた所でもスワイプできるように、上部（タブ以外）と再生まわり以外はすべて対象にする
+    if (target.closest('.top') && !target.closest('.tabs')) return false;
+    if (target.closest('.mini, .player, .sel-bar, .overlay, .toast')) return false;
+    if (target.closest('input, textarea, select, .handle')) return false;
+    return true;
+  };
+
+  const settle = (animate) => {
+    if (animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      view.style.transition = 'transform .18s ease-out, opacity .18s ease-out';
+      view.addEventListener('transitionend', () => { view.style.transition = ''; }, { once: true });
+    }
+    view.style.transform = '';
+    view.style.opacity = '';
+  };
+
+  document.addEventListener('touchstart', (e) => {
+    g = null;
+    if (e.touches.length !== 1) return;
+    const p = e.touches[0];
+    if (p.clientX < EDGE || p.clientX > innerWidth - EDGE) return;
+    if (!usable(e.target)) return;
+    g = { x: p.clientX, y: p.clientY, t: performance.now(), lock: null, dx: 0 };
+  }, { passive: true });
+
+  document.addEventListener('touchmove', (e) => {
+    if (!g) return;
+    if (e.touches.length !== 1) { settle(true); g = null; return; }
+    const p = e.touches[0];
+    const dx = p.clientX - g.x, dy = p.clientY - g.y;
+    if (!g.lock) {
+      if (Math.hypot(dx, dy) < 10) return;
+      g.lock = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'x' : 'y';
+      if (g.lock === 'y') { g = null; return; }
+    }
+    if (e.cancelable) e.preventDefault(); // 横に動かしている間は縦にスクロールしない
+    const list = tabs(), i = list.indexOf(ui.tab);
+    const hasNext = dx < 0 ? i < list.length - 1 : i > 0;
+    g.dx = dx;
+    // 端のタブでそれ以上先がないときは、少しだけ動いて止まる
+    const shown = hasNext ? dx : dx * 0.25;
+    view.style.transition = '';
+    view.style.transform = `translateX(${shown}px)`;
+    view.style.opacity = String(1 - Math.min(Math.abs(shown) / innerWidth, 1) * 0.5);
+  }, { passive: false });
+
+  const end = () => {
+    if (!g || g.lock !== 'x') { g = null; return; }
+    const { dx, t } = g;
+    g = null;
+    const list = tabs(), i = list.indexOf(ui.tab);
+    const dir = dx < 0 ? 1 : -1;
+    const next = list[i + dir];
+    const fast = Math.abs(dx) / Math.max(performance.now() - t, 1) > 0.5 && Math.abs(dx) > 30;
+    if (next && (Math.abs(dx) > Math.min(80, innerWidth * 0.22) || fast)) {
+      settle(false);
+      switchTab(next, dir);
+    } else {
+      settle(true);
+    }
+  };
+  document.addEventListener('touchend', end);
+  document.addEventListener('touchcancel', () => { if (g?.lock === 'x') settle(true); g = null; });
+}
+
 function bindControls() {
   for (const b of document.querySelectorAll('.tabs button')) {
-    b.addEventListener('click', () => {
-      ui.tab = b.dataset.tab;
-      localStorage.setItem('music.tab', ui.tab);
-      if (routeState().view || routeState().select) history.replaceState({}, ''); // 選択モードも終わる
-      render();
-      window.scrollTo(0, 0);
-    });
+    b.addEventListener('click', () => switchTab(b.dataset.tab));
   }
+  bindTabSwipe();
   let qTimer;
   $('search').addEventListener('input', (e) => {
     clearTimeout(qTimer);
