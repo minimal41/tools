@@ -215,6 +215,16 @@ public class MusicPlayerPlugin extends Plugin {
         });
     }
 
+    /** 曲間の無音を詰める（on: true / false） */
+    @PluginMethod
+    public void setTrimSilence(PluginCall call) {
+        boolean on = call.getBoolean("on", true);
+        main.post(() -> {
+            PlaybackService.setTrimSilence(getContext(), on);
+            call.resolve();
+        });
+    }
+
     @PluginMethod
     public void play(PluginCall call) {
         withController(call, (c) -> {

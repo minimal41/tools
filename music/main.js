@@ -473,41 +473,122 @@ class NativeEngine {
   async poll() { this.apply(await this.P.getState().catch(() => null)); }
 }
 
-/** ブラウザ：<audio> で再生し、Media Session でロック画面・通知に出す */
+/* ---------- 曲間の無音を詰める（曲の頭と終わりの無音だけを飛ばす。曲の途中の無音はそのまま） ---------- */
+
+const gapless = {
+  on: (() => { try { return localStorage.getItem('music.trimSilence') !== '0'; } catch { return true; } })(),
+  set(on) {
+    this.on = on;
+    try { localStorage.setItem('music.trimSilence', on ? '1' : '0'); } catch { /* なし */ }
+    if (mode === 'native') Promise.resolve(native?.Player.setTrimSilence?.({ on })).catch(() => {});
+  },
+};
+
+/** 無音とみなす大きさ（-50 dB）と、詰めるのはこの長さ以上の無音から */
+const SILENCE_LEVEL = 0.00316;
+const SILENCE_MIN = 0.15;
+const trimCache = (() => { try { return new Map(Object.entries(JSON.parse(localStorage.getItem('music.trims') || '{}'))); } catch { return new Map(); } })();
+let trimCtx = null;
+
+/**
+ * ブラウザ版：曲の頭と終わりの無音の長さを調べる（ファイルの頭 256KB と終わり 384KB だけを解析）。
+ * 結果 { start: 頭の無音を飛ばす位置（秒）, end: 終わりの無音が始まる位置（秒。無ければ null） }
+ */
+async function analyzeTrim(t) {
+  if (trimCache.has(t.id)) { const [start, end] = trimCache.get(t.id); return { start, end }; }
+  const blob = await webStore.file(t.id);
+  if (!blob) return { start: 0, end: null };
+  trimCtx = trimCtx || new (window.AudioContext || window.webkitAudioContext)();
+  const decode = async (b) => trimCtx.decodeAudioData(await b.arrayBuffer());
+  const loud = (buf, fromEnd) => {
+    const chs = [...Array(buf.numberOfChannels).keys()].map((c) => buf.getChannelData(c));
+    const n = buf.length;
+    if (!fromEnd) {
+      for (let i = 0; i < n; i++) for (const d of chs) if (Math.abs(d[i]) > SILENCE_LEVEL) return i;
+      return n;
+    }
+    for (let i = n - 1; i >= 0; i--) for (const d of chs) if (Math.abs(d[i]) > SILENCE_LEVEL) return i;
+    return -1;
+  };
+  let start = 0, end = null;
+  try {
+    const small = blob.size <= 640 * 1024;
+    const head = await decode(small ? blob : blob.slice(0, 256 * 1024));
+    const first = loud(head, false) / head.sampleRate;
+    if (first >= SILENCE_MIN && first < head.duration) start = Math.min(first - 0.02, 5);
+    const tail = small ? head : await decode(blob.slice(blob.size - 384 * 1024));
+    const last = loud(tail, true);
+    const silence = (tail.length - 1 - last) / tail.sampleRate;
+    const duration = small ? head.duration : (t.duration || 0) / 1000;
+    if (last >= 0 && silence >= SILENCE_MIN && duration > 0) end = Math.max(start + 1, duration - silence + 0.05);
+  } catch { /* 解析できない形式などはそのまま再生 */ }
+  trimCache.set(t.id, [start, end]);
+  try {
+    // 多くなりすぎたら古いものから消す
+    while (trimCache.size > 3000) trimCache.delete(trimCache.keys().next().value);
+    localStorage.setItem('music.trims', JSON.stringify(Object.fromEntries(trimCache)));
+  } catch { /* なし */ }
+  return { start, end };
+}
+
+const metaReady = (el) => new Promise((resolve) => {
+  if (el.readyState >= 1) { resolve(); return; }
+  const done = () => { el.removeEventListener('loadedmetadata', done); el.removeEventListener('error', done); resolve(); };
+  el.addEventListener('loadedmetadata', done);
+  el.addEventListener('error', done);
+});
+
+/**
+ * ブラウザ：<audio> で再生し、Media Session でロック画面・通知に出す。
+ * 曲間を詰めるため <audio> を 2 つ使い、次の曲をもう 1 つに読み込んでおいて、いまの曲が終わる瞬間に切り替える。
+ */
 class WebEngine {
   constructor(getUrl) {
     this.getUrl = getUrl;
-    this.audio = new Audio();
-    this.audio.preload = 'auto';
+    this.els = [new Audio(), new Audio()];
+    this.urls = [null, null];
+    this.ci = 0;              // いま鳴らしている方
+    this.pre = null;          // 次の曲の読み込み { pos, id, ready, trim }
+    this.preToken = 0;
+    this.curTrim = null;
+    this.switching = false;
     this.queue = [];
     this.order = [];
     this.pos = 0;
-    this.url = null;
     this.loadToken = 0;
-    const a = this.audio;
-    const sync = () => {
-      state.playing = !a.paused && !a.ended;
-      state.position = (a.currentTime || 0) * 1000;
-      if (isFinite(a.duration) && a.duration > 0) state.duration = a.duration * 1000;
-      emit();
-      this.positionState();
-    };
-    for (const ev of ['play', 'pause', 'loadedmetadata', 'durationchange', 'seeked']) a.addEventListener(ev, sync);
-    a.addEventListener('timeupdate', () => {
-      state.position = (a.currentTime || 0) * 1000;
-      this.countListening();
-      emit();
-    });
-    a.addEventListener('pause', () => { this.tick = 0; });
-    a.addEventListener('loadedmetadata', () => {
-      const t = this.current();
-      if (t && isFinite(a.duration) && a.duration > 0 && !t.duration) {
-        t.duration = Math.round(a.duration * 1000);
-        webStore.updateDuration(t.id, t.duration);
-      }
-    });
-    a.addEventListener('ended', () => this.onEnded());
-    a.addEventListener('error', () => { if (a.src) toast('この曲は再生できませんでした'); });
+    for (const a of this.els) {
+      a.preload = 'auto';
+      const isCur = () => a === this.audio;
+      const sync = () => {
+        if (!isCur()) return;
+        state.playing = !a.paused && !a.ended;
+        state.position = (a.currentTime || 0) * 1000;
+        if (isFinite(a.duration) && a.duration > 0) state.duration = a.duration * 1000;
+        emit();
+        this.positionState();
+      };
+      for (const ev of ['play', 'pause', 'loadedmetadata', 'durationchange', 'seeked']) a.addEventListener(ev, sync);
+      a.addEventListener('timeupdate', () => {
+        if (!isCur()) return;
+        state.position = (a.currentTime || 0) * 1000;
+        this.countListening();
+        this.checkEnd();
+        emit();
+      });
+      a.addEventListener('pause', () => { if (isCur()) this.tick = 0; });
+      a.addEventListener('loadedmetadata', () => {
+        if (!isCur()) return;
+        const t = this.current();
+        if (t && isFinite(a.duration) && a.duration > 0 && !t.duration) {
+          t.duration = Math.round(a.duration * 1000);
+          webStore.updateDuration(t.id, t.duration);
+        }
+      });
+      a.addEventListener('ended', () => { if (isCur()) this.trackDone(true); });
+      a.addEventListener('error', () => { if (isCur() && a.src) toast('この曲は再生できませんでした'); });
+    }
+    // 曲の終わりを細かく見張る（timeupdate は 4 回／秒しか来ないため）
+    setInterval(() => this.checkEnd(), 30);
 
     const ms = navigator.mediaSession;
     if (ms) {
@@ -517,10 +598,12 @@ class WebEngine {
       h('previoustrack', () => this.prev());
       h('nexttrack', () => this.next());
       h('seekto', (d) => { if (d.seekTime != null) this.seek(d.seekTime * 1000); });
-      h('seekbackward', (d) => this.seek(a.currentTime * 1000 - (d.seekOffset || 10) * 1000));
-      h('seekforward', (d) => this.seek(a.currentTime * 1000 + (d.seekOffset || 10) * 1000));
+      h('seekbackward', (d) => this.seek(this.audio.currentTime * 1000 - (d.seekOffset || 10) * 1000));
+      h('seekforward', (d) => this.seek(this.audio.currentTime * 1000 + (d.seekOffset || 10) * 1000));
     }
   }
+  get audio() { return this.els[this.ci]; }
+  get spare() { return this.els[1 - this.ci]; }
   current() { return this.queue[this.order[this.pos]]; }
   resetCount() { this.heard = 0; this.counted = false; this.tick = 0; }
   /** 聴いた時間を足していき、30 秒（短い曲は半分）を超えたら再生回数を 1 ふやす */
@@ -548,29 +631,142 @@ class WebEngine {
       this.pos = start;
     }
   }
-  async load(play, position = 0) {
-    const t = this.current();
-    const token = ++this.loadToken;
-    this.resetCount();
+  /** 次に鳴らす曲の位置（無ければ null） */
+  nextPos() {
+    if (state.repeat === 'one' || !this.order.length) return null;
+    if (this.pos + 1 < this.order.length) return this.pos + 1;
+    if (state.repeat === 'all') return 0;
+    return null;
+  }
+  setState(t, position) {
     state.id = t ? t.id : null;
     state.index = t ? this.order[this.pos] : -1;
     state.count = this.queue.length;
     state.position = position;
     state.duration = t?.duration || 0;
     emit();
+  }
+  async load(play, position = 0) {
+    const t = this.current();
+    const token = ++this.loadToken;
+    this.resetCount();
+    this.curTrim = null;
+    this.pre = null;
+    this.setState(t, position);
     if (!t) return;
     const url = await this.getUrl(t);
     if (token !== this.loadToken) return;
     if (!url) { toast('曲のファイルが見つかりません'); return; }
-    if (this.url) URL.revokeObjectURL(this.url);
-    this.url = url;
-    this.audio.src = url;
+    const a = this.audio;
+    if (this.urls[this.ci]) URL.revokeObjectURL(this.urls[this.ci]);
+    this.urls[this.ci] = url;
+    a.src = url;
     if (position) {
       const p = position / 1000;
-      this.audio.addEventListener('loadedmetadata', () => { this.audio.currentTime = p; }, { once: true });
+      a.addEventListener('loadedmetadata', () => { a.currentTime = p; }, { once: true });
     }
     this.mediaSession(t);
-    if (play) await this.audio.play().catch(() => {});
+    if (play) await a.play().catch(() => {});
+    // この曲の頭と終わりの無音（頭は再生を始めた直後なら飛ばす）
+    if (gapless.on) {
+      analyzeTrim(t).then((tr) => {
+        if (token !== this.loadToken) return;
+        this.curTrim = tr;
+        if (!position && tr.start && a.currentTime < tr.start) a.currentTime = tr.start;
+      }).catch(() => {});
+    }
+    this.preloadNext();
+  }
+  /** 次の曲をもう 1 つの <audio> に読み込み、頭の無音を飛ばした位置で待たせておく */
+  async preloadNext() {
+    const token = ++this.preToken;
+    const np = this.nextPos();
+    if (np == null) { this.pre = null; return; }
+    const t = this.queue[this.order[np]];
+    if (!t) { this.pre = null; return; }
+    if (this.pre && this.pre.pos === np && this.pre.id === t.id) return;
+    this.pre = { pos: np, id: t.id, ready: false, trim: null };
+    const url = await this.getUrl(t).catch(() => null);
+    if (token !== this.preToken || !url) { if (url) URL.revokeObjectURL(url); return; }
+    const si = 1 - this.ci;
+    const el = this.els[si];
+    if (this.urls[si]) URL.revokeObjectURL(this.urls[si]);
+    this.urls[si] = url;
+    el.src = url;
+    el.load();
+    const trim = gapless.on ? await analyzeTrim(t).catch(() => null) : null;
+    await metaReady(el);
+    if (token !== this.preToken) return;
+    if (trim?.start) { try { el.currentTime = trim.start; } catch { /* なし */ } }
+    this.pre.trim = trim;
+    this.pre.ready = true;
+  }
+  /** pos の曲へ。読み込み済みなら、もう 1 つの <audio> に切り替えるだけ（ほぼ間が空かない） */
+  async advanceTo(np, play) {
+    const t = this.queue[this.order[np]];
+    const pre = this.pre;
+    if (!(t && pre && pre.ready && pre.pos === np && pre.id === t.id)) {
+      this.pos = np;
+      await this.load(play);
+      return;
+    }
+    const old = this.audio;
+    this.ci = 1 - this.ci;
+    this.pos = np;
+    this.pre = null;
+    this.curTrim = pre.trim;
+    ++this.loadToken;
+    this.resetCount();
+    const a = this.audio;
+    if (play) {
+      try {
+        await a.play();
+      } catch {
+        // 自動再生が許されない端末：元の <audio> に読み込み直して再生
+        this.ci = 1 - this.ci;
+        await this.load(true);
+        return;
+      }
+    }
+    old.pause();
+    this.setState(t, (a.currentTime || 0) * 1000);
+    this.mediaSession(t);
+    this.preloadNext();
+  }
+  /** 曲の終わり（終わりの無音の手前）が来たら次へ */
+  checkEnd() {
+    const a = this.audio;
+    if (this.switching || a.paused || a.ended || !isFinite(a.duration) || a.duration <= 0) return;
+    const end = gapless.on && this.curTrim?.end ? Math.min(this.curTrim.end, a.duration) : a.duration;
+    if (a.currentTime >= end - 0.04) this.trackDone(false);
+  }
+  /** 曲が終わった。ended＝<audio> が最後まで鳴り終えたとき */
+  async trackDone(ended) {
+    if (this.switching) return;
+    this.switching = true;
+    try {
+      const a = this.audio;
+      if (state.repeat === 'one') {
+        this.resetCount();
+        a.currentTime = (gapless.on && this.curTrim?.start) || 0;
+        await a.play().catch(() => {});
+        return;
+      }
+      const np = this.nextPos();
+      if (np == null) {
+        if (ended) { state.playing = false; emit(); }
+        return; // 最後の曲：そのまま最後まで鳴らす
+      }
+      if (np === 0 && state.shuffle && this.pos + 1 >= this.order.length) {
+        // 全曲ループでシャッフル中：並びを作り直して最初から
+        this.buildOrder(this.order[Math.floor(Math.random() * this.order.length)]);
+        await this.load(true);
+        return;
+      }
+      await this.advanceTo(np, true);
+    } finally {
+      this.switching = false;
+    }
   }
   mediaSession(t) {
     if (!navigator.mediaSession || !window.MediaMetadata) return;
@@ -587,18 +783,6 @@ class WebEngine {
     if (!navigator.mediaSession?.setPositionState || !isFinite(a.duration) || a.duration <= 0) return;
     try { navigator.mediaSession.setPositionState({ duration: a.duration, position: Math.min(a.currentTime, a.duration), playbackRate: a.playbackRate || 1 }); } catch { /* なし */ }
   }
-  onEnded() {
-    if (state.repeat === 'one') { this.resetCount(); this.audio.currentTime = 0; this.audio.play(); return; }
-    if (this.pos + 1 < this.order.length) { this.pos++; this.load(true); return; }
-    if (state.repeat === 'all' && this.order.length) {
-      if (state.shuffle) this.buildOrder(this.order[Math.floor(Math.random() * this.order.length)]);
-      else this.pos = 0;
-      this.load(true);
-      return;
-    }
-    state.playing = false;
-    emit();
-  }
   async restore() { return false; }
   async setQueue(tracks, index, { play = true, position = 0 } = {}) {
     this.queue = tracks;
@@ -612,10 +796,11 @@ class WebEngine {
   }
   async pause() { this.audio.pause(); }
   async next() {
-    if (this.pos + 1 < this.order.length) this.pos++;
-    else if (state.repeat === 'all') this.pos = 0;
+    let np;
+    if (this.pos + 1 < this.order.length) np = this.pos + 1;
+    else if (state.repeat === 'all') np = 0;
     else return;
-    await this.load(!this.audio.paused || state.playing);
+    await this.advanceTo(np, !this.audio.paused || state.playing);
   }
   async prev() {
     if (this.audio.currentTime > 3 || this.pos === 0) { this.audio.currentTime = 0; return; }
@@ -640,6 +825,8 @@ class WebEngine {
     if (next) this.order.splice(this.pos + 1, 0, ...added);
     else this.order.push(...added);
     state.count = this.queue.length;
+    this.pre = null;
+    this.preloadNext();
     emit();
   }
   async removeIds(ids) {
@@ -670,6 +857,8 @@ class WebEngine {
       Object.assign(state, { id: null, index: -1, playing: false, position: 0, duration: 0 });
     } else {
       state.index = this.order[this.pos] ?? -1;
+      this.pre = null;
+      this.preloadNext();
     }
     emit();
   }
@@ -677,9 +866,12 @@ class WebEngine {
     state.shuffle = on;
     const cur = this.order[this.pos] ?? 0;
     this.buildOrder(cur);
+    this.pre = null;
+    this.preloadNext();
     emit();
   }
-  async setRepeat(mode) { state.repeat = mode; emit(); }
+  async setRepeat(mode) { state.repeat = mode; this.pre = null; this.preloadNext(); emit(); }
+  setTrimSilence() { this.pre = null; this.curTrim = null; this.preloadNext(); }
   async poll() {}
 }
 
@@ -2158,6 +2350,14 @@ function bindControls() {
     toast('ループ：' + REPEAT_LABEL[next]);
   };
   $('pRepeat').addEventListener('click', cycleRepeat);
+  // 曲間の無音を詰める
+  const trimSwitch = $('trimSwitch');
+  trimSwitch.checked = gapless.on;
+  trimSwitch.addEventListener('change', () => {
+    gapless.set(trimSwitch.checked);
+    engine.setTrimSilence?.();
+    toast(trimSwitch.checked ? '曲間の無音を詰めます' : '曲間の無音を詰めません');
+  });
   $('miniRepeat').addEventListener('click', cycleRepeat);
   $('pAlbum').addEventListener('click', () => {
     const t = currentTrack();
@@ -2295,6 +2495,7 @@ async function start() {
   history.replaceState({ ...(history.state || {}), player: false, overlay: false, select: false }, '');
 
   await engine.loadPlays();
+  if (mode === 'native') Promise.resolve(native.Player.setTrimSilence?.({ on: gapless.on })).catch(() => {});
   if (mode === 'native') {
     await scan();
   } else {
