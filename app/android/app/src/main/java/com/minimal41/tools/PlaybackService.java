@@ -1,6 +1,7 @@
 package com.minimal41.tools;
 
 import android.app.PendingIntent;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
@@ -8,7 +9,15 @@ import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Player;
+import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.common.audio.ChannelMixingAudioProcessor;
+import androidx.media3.common.audio.ChannelMixingMatrix;
+import androidx.media3.common.audio.SonicAudioProcessor;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
 import com.google.common.util.concurrent.Futures;
@@ -73,7 +82,7 @@ public class PlaybackService extends MediaSessionService {
     public void onCreate() {
         super.onCreate();
         instance = this;
-        ExoPlayer player = new ExoPlayer.Builder(this)
+        ExoPlayer player = new ExoPlayer.Builder(this, new SeamlessRenderersFactory(this))
             .setAudioAttributes(
                 new AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),
                 true // ほかのアプリが音を出したら一時停止する（オーディオフォーカス）
@@ -93,6 +102,55 @@ public class PlaybackService extends MediaSessionService {
             .setSessionActivity(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
             .setCallback(new Callback())
             .build();
+    }
+
+    /** 音を出す先は、どの曲でも同じ形（44.1kHz・ステレオ）にそろえる */
+    static final int OUTPUT_SAMPLE_RATE = 44_100;
+
+    /**
+     * 曲の切り替えで音が途切れないようにする。
+     *
+     * 曲ごとにサンプリング周波数（44.1kHz / 48kHz など）やチャンネル数（モノラル / ステレオ）がちがうと、
+     * Android の音の出口（AudioTrack）を作り直すことになり、そのあいだ一瞬音が途切れる。
+     * そこで、どの曲も 44.1kHz・ステレオに変換してから出口に渡し、出口を作り直さずに続けて鳴らす。
+     * （44.1kHz・ステレオの曲はそのまま通るので音は変わらない）
+     */
+    private static final class SeamlessRenderersFactory extends DefaultRenderersFactory {
+        SeamlessRenderersFactory(Context context) {
+            super(context);
+        }
+
+        /** in チャンネル → ステレオ。Media3 に決まった混ぜ方が無いチャンネル数は、全部を左右に同じだけ混ぜる */
+        private static ChannelMixingMatrix toStereo(int in) {
+            try {
+                return ChannelMixingMatrix.createForConstantGain(in, 2);
+            } catch (RuntimeException e) {
+                float[] k = new float[in * 2];
+                java.util.Arrays.fill(k, 1f / in);
+                return new ChannelMixingMatrix(in, 2, k);
+            }
+        }
+
+        @Override
+        protected AudioSink buildAudioSink(Context context, boolean enableFloatOutput, boolean enableAudioTrackPlaybackParams) {
+            // チャンネル数：モノラルは左右に、5.1ch などはステレオにまとめる
+            ChannelMixingAudioProcessor channels = new ChannelMixingAudioProcessor();
+            for (int in = 1; in <= 8; in++) channels.putChannelMixingMatrix(toStereo(in));
+            // サンプリング周波数：44.1kHz にそろえる（44.1kHz の曲は何もしない）
+            SonicAudioProcessor rate = new SonicAudioProcessor();
+            rate.setOutputSampleRateHz(OUTPUT_SAMPLE_RATE);
+            return new DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(false)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessorChain(
+                    new DefaultAudioSink.DefaultAudioProcessorChain(
+                        new AudioProcessor[] { channels },
+                        new SilenceSkippingAudioProcessor(),
+                        rate
+                    )
+                )
+                .build();
+        }
     }
 
     /** アプリを閉じたあと、ウィジェットやイヤホンの ▶︎ で呼ばれる：保存してある再生キューの続きから */

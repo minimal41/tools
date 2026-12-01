@@ -96,6 +96,8 @@ npm run apk        # → app/android/app/build/outputs/apk/debug/app-debug.apk
 
 **曲間を詰める**：曲と曲の間がなるべく空かないようにしています。
 - アプリ：再生エンジン（Media3）が次の曲を先に読み込み、つなぎ目なしで続けます。
+  曲ごとにサンプリング周波数（44.1kHz / 48kHz など）やチャンネル数がちがうと、音の出口（AudioTrack）を作り直して一瞬途切れるため、
+  どの曲も 44.1kHz・ステレオにそろえてから出しています（`PlaybackService.java` の `SeamlessRenderersFactory`。44.1kHz・ステレオの曲はそのまま）。
 - ブラウザ：`<audio>` を 2 つ使い、次の曲をもう 1 つに読み込んでおいて、いまの曲が終わる瞬間に切り替えます。
 （曲のファイルに入っている無音はそのまま再生します）
 
