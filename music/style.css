@@ -105,6 +105,8 @@ body.in-detail .top { padding-bottom: 8px; }
 /* ---------- 共通 ---------- */
 .main { max-width: 960px; margin: 0 auto; padding: 0 16px; }
 .view { padding-top: 12px; }
+/* 一覧は左右のスワイプでタブを移動するので、横方向はブラウザに渡さない（縦スクロールと拡大はそのまま） */
+body:not(.in-detail) .main { touch-action: pan-y pinch-zoom; }
 
 .btn {
   display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
