@@ -32,20 +32,10 @@ public class PlaybackService extends MediaSessionService {
     @Nullable
     private PlayCounter counter;
 
-    @Nullable
-    private SilenceTrimmer trimmer;
-
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable saveQueue = () -> {
         if (session != null) QueueStore.save(this, session.getPlayer());
     };
-
-    /** 曲間の無音を詰めるかどうか（再生サービスが動いていなければ設定だけ保存して、次に動いたときに使う） */
-    static void setTrimSilence(android.content.Context ctx, boolean on) {
-        SilenceTrimmer.prefs(ctx).edit().putBoolean(SilenceTrimmer.PREF_ON, on).apply();
-        PlaybackService s = instance;
-        if (s != null && s.trimmer != null) s.trimmer.setEnabled(on);
-    }
 
     /** 動いている再生サービスのプレーヤー（無ければ null）。ウィジェットが使う */
     @Nullable
@@ -92,7 +82,6 @@ public class PlaybackService extends MediaSessionService {
             .setWakeMode(C.WAKE_MODE_LOCAL) // 画面が消えても止まらないようにする
             .build();
         counter = new PlayCounter(this, player);
-        trimmer = new SilenceTrimmer(this, player); // 曲間の無音を詰める
         player.addListener(listener);
 
         // 通知をタップしたらアプリの Music を開く
@@ -156,10 +145,6 @@ public class PlaybackService extends MediaSessionService {
         if (counter != null) {
             counter.release();
             counter = null;
-        }
-        if (trimmer != null) {
-            trimmer.release();
-            trimmer = null;
         }
         if (session != null) {
             session.getPlayer().release();
