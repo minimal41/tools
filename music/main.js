@@ -274,9 +274,20 @@ const plays = {
 
 const PLAY_THRESHOLD = 30000; // 30 秒（短い曲は半分）聴いたら 1 回
 
+/* ---------- 曲一覧から外した曲（アプリ版。ファイルは消さずに、Music に出さないだけ） ---------- */
+
+const hidden = {
+  ids: (() => { try { return new Set(JSON.parse(localStorage.getItem('music.hidden') || '[]')); } catch { return new Set(); } })(),
+  save() { try { localStorage.setItem('music.hidden', JSON.stringify([...this.ids])); } catch { /* なし */ } },
+  add(ids) { ids.forEach((id) => this.ids.add(id)); this.save(); },
+  remove(ids) { ids.forEach((id) => this.ids.delete(id)); this.save(); },
+};
+
 function setLibrary(rawTracks) {
   lib.raw = rawTracks;
-  lib.tracks = rawTracks.map((r) => normalize(edits.apply(r))).sort((a, b) => cmp(a.title, b.title));
+  const all = rawTracks.map((r) => normalize(edits.apply(r)));
+  lib.hiddenTracks = all.filter((t) => hidden.ids.has(t.id)).sort((a, b) => cmp(a.title, b.title));
+  lib.tracks = all.filter((t) => !hidden.ids.has(t.id)).sort((a, b) => cmp(a.title, b.title));
   // アルバム名を直した曲は、同じ名前のアルバムがあればそこへ入れる
   const nameToKey = new Map();
   for (const t of lib.tracks) if (t.album && !t.albumEdited && !nameToKey.has(t.album.toLowerCase())) nameToKey.set(t.album.toLowerCase(), t.albumKey);
@@ -1174,6 +1185,45 @@ function viewSongs(q) {
   const ul = el('div', { class: 'songs' });
   list.forEach((t, i) => ul.append(songRow(t, ctx, i, { showPlays: ui.sort === 'plays' })));
   wrap.append(ul);
+  if (lib.hiddenTracks?.length && !q) {
+    wrap.append(el('button', { type: 'button', class: 'hidden-link', onclick: () => go({ view: 'hidden' }) },
+      `一覧から外した曲（${lib.hiddenTracks.length} 曲）`, icon('chev')));
+  }
+  return wrap;
+}
+
+/** 一覧から外した曲：元に戻せる */
+function viewHidden() {
+  const wrap = el('section', { class: 'view detail' });
+  const list = lib.hiddenTracks || [];
+  const restore = (ids, label) => {
+    hidden.remove(ids);
+    afterLibraryChange();
+    toast(`${label}を曲一覧に戻しました`);
+  };
+  wrap.append(
+    backBar('曲', list.length > 1 ? el('span', { class: 'bar-btns' },
+      el('button', { type: 'button', class: 'btn small', onclick: () => restore(list.map((t) => t.id), `${list.length} 曲`) }, 'すべて戻す'),
+    ) : null),
+    el('div', { class: 'artist-hero' },
+      el('h2', { text: '一覧から外した曲' }),
+      el('p', { class: 'hero-note', text: list.length
+        ? `${list.length} 曲。ファイルはスマホに残っています。「戻す」で曲一覧に戻せます。`
+        : '一覧から外した曲はありません。' }),
+    ),
+  );
+  const ul = el('div', { class: 'songs' });
+  for (const t of list) {
+    ul.append(el('div', { class: 'song hidden-row' },
+      artBox(t, 'sm'),
+      el('span', { class: 'meta' },
+        el('span', { class: 'name', text: t.title }),
+        el('span', { class: 'sub', text: [t.artist || UNKNOWN_ARTIST, t.album].filter(Boolean).join(' ・ ') }),
+      ),
+      el('button', { type: 'button', class: 'btn small', onclick: () => restore([t.id], `「${t.title}」`) }, '戻す'),
+    ));
+  }
+  wrap.append(ul);
   return wrap;
 }
 
@@ -1525,7 +1575,7 @@ function render() {
   const st = routeState();
   const main = $('view');
   const q = ui.query.trim().toLowerCase();
-  const detail = st.view === 'album' || st.view === 'artist' || st.view === 'playlist';
+  const detail = st.view === 'album' || st.view === 'artist' || st.view === 'playlist' || st.view === 'hidden';
   document.body.classList.toggle('in-detail', detail);
   for (const b of document.querySelectorAll('.tabs button')) b.setAttribute('aria-selected', String(b.dataset.tab === ui.tab));
 
@@ -1536,6 +1586,7 @@ function render() {
   if (st.view === 'album') v = viewAlbum(st.key);
   else if (st.view === 'artist') v = viewArtist(st.key);
   else if (st.view === 'playlist') v = viewPlaylist(st.key);
+  else if (st.view === 'hidden') v = viewHidden();
   else if (!lib.tracks.length) v = emptyState();
   else if (ui.tab === 'playlists') v = viewPlaylists(q);
   else if (ui.tab === 'albums') v = viewAlbums(q);
@@ -1731,6 +1782,7 @@ function openSongMenu(t, { x, y, inQueue = false } = {}) {
       : null,
     inQueue ? null : menuItem('select', '選択（複数の曲をまとめて操作）', () => enterSelect([t.id])),
     menuItem('edit', '曲の情報を編集', () => openEditor(t)),
+    mode === 'native' ? menuItem('hide', '曲一覧から外す（ファイルは残す）', () => hideTracks([t])) : null,
     menuItem('trash', mode === 'native' ? 'スマホから削除' : 'この曲を削除', () => deleteTrack(t), true),
   );
   const wide = window.matchMedia('(min-width: 600px) and (pointer: fine)').matches;
@@ -1954,7 +2006,7 @@ function renderSelectBar() {
           exitSelect();
           toast(`${ts.length} 曲をプレイリストから外しました`);
         }, 'danger')
-        : act('trash', '削除', () => deleteTracks(selectedTracks()), 'danger'),
+        : act('trash', '削除', () => (mode === 'native' ? removeChoice(selectedTracks()) : deleteTracks(selectedTracks())), 'danger'),
     ),
   );
   bar.hidden = false;
@@ -2018,6 +2070,55 @@ function openBulkEditor(tracks) {
 }
 
 /** 曲をまとめて削除（1 曲のときも使う） */
+/** アプリ版：曲一覧から外す（ファイルは消さない） */
+async function hideTracks(tracks) {
+  if (!tracks.length) return;
+  const ids = tracks.map((t) => t.id);
+  const what = tracks.length === 1 ? `「${tracks[0].title}」` : `${tracks.length} 曲`;
+  hidden.add(ids);
+  await engine.removeIds(ids).catch(() => {});
+  if (sel.active) { sel.ids.clear(); exitSelect(); }
+  afterLibraryChange();
+  saveQueue();
+  toast(`${what}を曲一覧から外しました（ファイルは残っています）`);
+}
+
+/** いくつかのボタンから選んでもらう。選んだ value（キャンセルなら null） */
+function choiceDialog({ title, body, choices }) {
+  return new Promise((resolve) => {
+    let answer = null;
+    const box = el('div', { class: 'dialog-box', role: 'alertdialog', 'aria-modal': 'true', 'aria-label': title },
+      el('h3', { text: title }),
+      body ? el('p', { text: body }) : null,
+      el('div', { class: 'dialog-btns choices' },
+        ...choices.map((c) => el('button', {
+          type: 'button', class: 'btn ' + (c.cls || ''),
+          onclick: () => { answer = c.value; closeOverlay(); },
+        }, c.label)),
+        el('button', { type: 'button', class: 'btn', onclick: () => closeOverlay() }, 'キャンセル'),
+      ),
+    );
+    openOverlay(box, { kind: 'dialog', onClose: () => resolve(answer) });
+    box.querySelector('.btn')?.focus();
+  });
+}
+
+/** アプリ版の「削除」（複数選択）：一覧から外すか、ファイルごと消すかを選ぶ */
+async function removeChoice(tracks) {
+  if (!tracks.length) return;
+  const what = tracks.length === 1 ? `「${tracks[0].title}」` : `${tracks.length} 曲`;
+  const v = await choiceDialog({
+    title: `${what}をどうしますか？`,
+    body: '「曲一覧から外す」はファイルをスマホに残したまま Music に出さないようにします（あとで戻せます）。「スマホから削除」はファイルを消します（元に戻せません）。',
+    choices: [
+      { value: 'hide', label: '曲一覧から外す', cls: 'primary' },
+      { value: 'delete', label: 'スマホから削除', cls: 'danger-outline' },
+    ],
+  });
+  if (v === 'hide') await hideTracks(tracks);
+  else if (v === 'delete') await deleteTracks(tracks);
+}
+
 async function deleteTracks(tracks) {
   if (!tracks.length) return;
   const one = tracks.length === 1 ? tracks[0] : null;
@@ -2040,6 +2141,7 @@ async function deleteTracks(tracks) {
   const ids = new Set(tracks.map((t) => t.id));
   await engine.removeIds([...ids]).catch(() => {});
   for (const id of ids) edits.set(id, null);
+  hidden.remove([...ids]);
   lib.raw = lib.raw.filter((r) => !ids.has(r.id));
   if (sel.active) { sel.ids.clear(); exitSelect(); }
   afterLibraryChange();

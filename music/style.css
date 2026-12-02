@@ -361,6 +361,21 @@ body.selecting { padding-bottom: calc(132px + var(--safe-b)); }
 .tabs button { white-space: nowrap; }
 @media (max-width: 360px) { .tabs { gap: 0; } .tabs button { padding-inline: 9px; } }
 
+/* ---------- 一覧から外した曲 ---------- */
+.hidden-link {
+  display: flex; align-items: center; justify-content: center; gap: 4px; width: 100%; margin: 18px 0 4px;
+  border: 1px dashed var(--line); border-radius: 10px; background: none; padding: 12px; cursor: pointer;
+  font: inherit; font-size: 13px; color: var(--sub);
+}
+.hidden-link:hover { color: var(--ink); border-color: var(--faint); }
+.hidden-link .i { width: 16px; height: 16px; }
+.hidden-row { cursor: default; }
+.hero-note { font-size: 13px; color: var(--sub); margin: 4px 0 10px; line-height: 1.6; }
+.hidden-row:hover { background: none; }
+.dialog-btns.choices { flex-direction: column; align-items: stretch; }
+.dialog-btns.choices .btn { justify-content: center; }
+.btn.danger-outline { color: var(--accent); border-color: var(--accent); }
+
 /* ---------- メニュー・確認・編集 ---------- */
 .overlay { position: fixed; inset: 0; z-index: 60; }
 .overlay.sheet, .overlay.dialog { background: rgba(0, 0, 0, .38); animation: fade .15s ease; }
