@@ -405,3 +405,32 @@ footer{
 @media print{
   .history{ display:none; }
 }
+
+/* PDFから読み込み */
+.fileButton{
+  display:inline-block;
+  padding:12px 24px;
+  border-radius:10px;
+  background:white;
+  color:#333;
+  border:1px solid #999;
+  font-size:16px;
+  cursor:pointer;
+}
+
+.fileButton input{
+  display:none;
+}
+
+.importStatus{
+  min-height:1.2em;
+  color:#555;
+}
+
+.importStatus.error{
+  color:#c0392b;
+}
+
+@media print{
+  .fileButton, .importStatus{ display:none; }
+}

@@ -173,7 +173,7 @@ function makeSeats(){
 
   renderSeats(layout, alignType, seatMap);
 
-  // 履歴に残す（直近3回まで）
+  // 履歴に残す（直近10回まで）
   addHistory(layout, alignType, seatMap);
 }
 
@@ -293,13 +293,14 @@ function renderSeats(layout, alignType, seatMap){
 
   window.currentSeatMap = seatMap;
   window.currentLayout = layout;
+  window.currentAlignType = alignType;
   window.currentMaxRows = maxRows;
 }
 
-// ===== 履歴（直近3回まで、このブラウザに保存） =====
+// ===== 履歴（直近10回まで、このブラウザに保存） =====
 
 const HISTORY_KEY = "changeSeats.history";
-const HISTORY_MAX = 3;
+const HISTORY_MAX = 10;
 
 function loadHistory(){
   try{
@@ -459,6 +460,19 @@ async function savePDF(){
 
   const x = (pageWidth - width) / 2;
   const y = (pageHeight - height) / 2;
+
+  // 座席表のデータを PDF に埋め込んでおく（「PDFから読み込む」で元に戻せるように）
+  if(window.currentSeatMap){
+    pdf.setProperties({
+      keywords: SEAT_PDF_PREFIX + encodeSeatData({
+        v: 1,
+        title: document.getElementById("sheetTitle").value,
+        layout: window.currentLayout,
+        alignType: window.currentAlignType,
+        seatMap: window.currentSeatMap
+      })
+    });
+  }
 
   pdf.addImage(
     imgData,
