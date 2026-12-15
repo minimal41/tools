@@ -5,7 +5,9 @@
 // 2. それ以外の PDF（Excel や Word から書き出したものなど）は、
 //    PDF の中の文字と位置から「出席番号・名前・読みがな」を拾って座席を組み立てる。
 // 3. 文字が画像になっている PDF（以前このページで保存したもの、スキャンしたものなど）は、
-//    1ページ目を画像にして文字認識（OCR）をかけ、2. と同じように座席を組み立てる。
+//    1ページ目を画像にして席の枠を探し、マスごとに読んで、2. と同じように座席を組み立てる。
+//    まず座席表のフォント（Zen Kurenaido）の字の形と照らし合わせ（glyph-match.js）、
+//    合わないときだけ文字認識（Tesseract）を使う。
 
 const SEAT_PDF_PREFIX = "changeSeats:";
 
@@ -139,8 +141,12 @@ function labelDarkPixels(canvas){
   const px = canvas.getContext("2d").getImageData(0, 0, w, h).data;
 
   const dark = new Uint8Array(w * h);
+  // 濃さ（0〜255）。紙の色の少しのくすみは 0 にする
+  const ink = new Uint8Array(w * h);
   for(let i = 0, j = 0; i < dark.length; i++, j += 4){
-    dark[i] = (px[j] * 0.3 + px[j + 1] * 0.59 + px[j + 2] * 0.11) < 160 ? 1 : 0;
+    const lum = px[j] * 0.3 + px[j + 1] * 0.59 + px[j + 2] * 0.11;
+    dark[i] = lum < 160 ? 1 : 0;
+    ink[i] = Math.max(0, Math.min(255, (240 - lum) * 255 / 240));
   }
 
   const labels = new Int32Array(w * h);
@@ -170,7 +176,7 @@ function labelDarkPixels(canvas){
     comps.push(c);
   }
 
-  return { w, h, dark, labels, comps };
+  return { w, h, dark, ink, labels, comps };
 }
 
 // 線の位置をまとめる（太さのある線は1本にする）
@@ -237,13 +243,13 @@ function findBoxes(img){
 }
 
 // マスの中に文字があるか（罫線以外の黒い点の数）
-function cellHasInk(img, cell, boxId){
-  const { w, dark, labels } = img;
+// （マスは枠の線の内側なので線は数えない。枠に触れている字の点も数える）
+function cellHasInk(img, cell){
+  const { w, dark } = img;
   let n = 0;
-  for(let y = cell.y0 + 2; y < cell.y1 - 1; y++){
-    for(let x = cell.x0 + 2; x < cell.x1 - 1; x++){
-      const p = y * w + x;
-      if(dark[p] && labels[p] !== boxId) n++;
+  for(let y = cell.y0 + 3; y < cell.y1 - 2; y++){
+    for(let x = cell.x0 + 3; x < cell.x1 - 2; x++){
+      if(dark[y * w + x]) n++;
     }
   }
   return n > 15;
@@ -366,32 +372,42 @@ async function createOcrWorker(){
 
 async function ocrPage(page){
 
-  setImportStatus("文字認識の準備中...（初回は少し時間がかかります）", false);
-
-  await loadTesseract();
+  setImportStatus("文字認識の準備中...", false);
 
   const canvas = await renderPageToCanvas(page);
   const img = labelDarkPixels(canvas);
   const boxes = findBoxes(img);
 
-  const worker = await createOcrWorker();
+  // Tesseract は必要になったときだけ読み込む（初回は約16MBあるため）
+  let worker = null;
+  const getWorker = async () => {
+    if(!worker){
+      setImportStatus("文字認識の準備中...（初回は少し時間がかかります）", false);
+      await loadTesseract();
+      worker = await createOcrWorker();
+    }
+    return worker;
+  };
 
   try{
     // 席の枠が見つかれば、マスごとに1行ずつ読む（このページで以前保存したPDFなど）
     const seatBoxes = boxes.filter(b => b.cells.length >= 2);
     if(seatBoxes.length >= 2){
-      return await ocrBoxes(worker, canvas, img, boxes);
+      return await ocrBoxes(getWorker, canvas, img, boxes);
     }
 
     // 枠がなければ、ページ全体からまばらな文字として読む
-    return await ocrWholePage(worker, canvas);
+    return await ocrWholePage(await getWorker(), canvas);
 
   }finally{
-    await worker.terminate();
+    if(worker) await worker.terminate();
   }
 }
 
-async function ocrBoxes(worker, canvas, img, boxes){
+// フォントとの照らし合わせがこの点より低いマスは、Tesseract で読み直す
+const GM_MIN_CONF = 0.5;
+
+async function ocrBoxes(getWorker, canvas, img, boxes){
 
   // マスの種類を決める
   //   読みがな：2段以上ある枠のいちばん上の段で、ほかの段より低いもの
@@ -425,7 +441,7 @@ async function ocrBoxes(worker, canvas, img, boxes){
       }else if(box.cells.filter(c => c.band === cell.band).length >= 2 && cw < ch * 1.3){
         kind = "number";
       }
-      if(cellHasInk(img, cell, box.id)) jobs.push({ cell, kind });
+      if(cellHasInk(img, cell, box.id)) jobs.push({ cell, kind, boxId: box.id });
     });
 
     // 席の位置（中身が空でも席として数える）
@@ -445,24 +461,38 @@ async function ocrBoxes(worker, canvas, img, boxes){
     : null;
   const hasTitle = !!titleCell;
 
+  if(hasTitle) jobs.push({ cell: titleCell, kind: "title", boxId: -1 });
+
+  // 1. フォント（Zen Kurenaido）の字の形と照らし合わせる
+  let matched = null;
+  try{
+    matched = await glyphMatchCells(img, jobs);
+  }catch(err){
+    console.warn("フォントとの照らし合わせができませんでした", err);
+  }
+
+  // 2. 合わなかったマスは Tesseract で読む
   const items = [];
+  const retry = jobs.filter((job, i) =>
+    !(matched && matched[i].text && matched[i].conf >= GM_MIN_CONF));
   let done = 0;
-  const total = jobs.length + (hasTitle ? 1 : 0);
+  let tesseractMode = null;
 
-  // 使う字を絞る設定（whitelist）は、このモデルだと何も読めなくなるので使わず、
-  // 読んだあとで余分な字を取り除く
-  await worker.setParameters({
-    tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE
-  });
+  for(let i = 0; i < jobs.length; i++){
+    const { cell, kind } = jobs[i];
+    let str;
 
-  for(const kind of ["number", "kana", "name"]){
-
-    for(const { cell } of jobs.filter(j => j.kind === kind)){
-      const { data } = await worker.recognize(cropCell(canvas, cell));
+    if(retry.includes(jobs[i])){
+      const worker = await getWorker();
+      const mode = kind === "title" ? "title" : "cell";
+      if(tesseractMode !== mode){
+        await worker.setParameters({ tessedit_pageseg_mode: Tesseract.PSM.SINGLE_LINE });
+        tesseractMode = mode;
+      }
+      const { data } = await worker.recognize(cropCell(canvas, cell, { removeLines: kind === "title" }));
       done++;
-      setImportStatus(`文字認識中... ${Math.round(done / total * 100)}%`, false);
-
-      let str = cleanOcrText(data.text || "");
+      setImportStatus(`文字認識中... ${Math.round(done / retry.length * 100)}%`, false);
+      str = cleanOcrText(data.text || "");
       if(kind === "kana"){
         str = str
           .replace(/[^ぁ-ゖァ-ヺー]/g, "")
@@ -471,32 +501,32 @@ async function ocrBoxes(worker, canvas, img, boxes){
             (m, before, small) => before + String.fromCharCode(small.charCodeAt(0) + 1));
       }
       if(kind === "number") str = ocrDigits(str);
-      if(str === "" || RE_OCR_NOISE.test(str)) continue;
+    }else{
+      str = matched[i].text.trim();
+      if(kind !== "title") str = str.replace(/\s+/g, kind === "name" ? " " : "");
+    }
 
+    if(str === "" || RE_OCR_NOISE.test(str)) continue;
+
+    if(kind === "title"){
       const h = cell.y1 - cell.y0;
       items.push({
         str,
-        transform: [h, 0, 0, h, cell.x0, -(cell.y0 + cell.y1) / 2],
-        width: cell.x1 - cell.x0,
-        height: h
-      });
-    }
-  }
-
-  // タイトル
-  if(hasTitle){
-    const { data } = await worker.recognize(cropCell(canvas, titleCell, { removeLines: true }));
-    const str = cleanOcrText(data.text || "");
-    if(str && !RE_OCR_NOISE.test(str)){
-      const h = titleCell.y1 - titleCell.y0;
-      items.push({
-        str,
-        transform: [h, 0, 0, h, 0, -(titleCell.y0 + titleCell.y1) / 2],
+        transform: [h, 0, 0, h, 0, -(cell.y0 + cell.y1) / 2],
         width: canvas.width,
         height: h,
         title: true
       });
+      continue;
     }
+
+    const h = cell.y1 - cell.y0;
+    items.push({
+      str,
+      transform: [h, 0, 0, h, cell.x0, -(cell.y0 + cell.y1) / 2],
+      width: cell.x1 - cell.x0,
+      height: h
+    });
   }
 
   return { items, slots, premerged: true };
