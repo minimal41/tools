@@ -51,6 +51,26 @@
   <div id="preview-body"></div>
 </dialog>
 
+<dialog id="all" aria-labelledby="all-title">
+  <div class="row">
+    <span class="name" id="all-title"></span>
+    <button class="act" type="button" id="all-close">閉じる</button>
+  </div>
+  <div class="all-options">
+    <label>順番 <select class="act" id="all-order"></select></label>
+    <label id="all-deep-row"><input type="checkbox" id="all-deep" checked> 中のフォルダのファイルも含める</label>
+  </div>
+  <ol class="all-list" id="all-list" tabindex="0" aria-label="ダウンロードする順番"></ol>
+  <p class="muted" id="all-status" role="status"></p>
+  <p id="all-app" hidden>アプリの中ではまとめてダウンロードできません。<a id="all-app-link">ブラウザでこのフォルダを開く</a></p>
+  <div id="all-actions">
+    <button class="btn" type="button" id="all-start"></button>
+    <button class="act" type="button" id="all-stop" hidden>止める</button>
+    <p class="muted">1つずつ順番に保存します。ブラウザに「複数のファイルのダウンロード」を確認されたら許可してください。</p>
+  </div>
+  <div id="all-frames" hidden></div>
+</dialog>
+
 <script type="module" src="../shared/account-badge.js"></script>
 <script type="module" src="main.js"></script>
 </body>

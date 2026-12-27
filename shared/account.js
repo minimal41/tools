@@ -404,6 +404,11 @@ export const fonts = {
 
 /* ---------- ファイル ---------- */
 
+/** 公開しているサイトでのアドレス（アプリの中でも、ブラウザで開けるもの） */
+function webUrl(path) {
+  return new URL(path, apiBase ? apiBase.replace(/\/$/, '') + '/' : new URL('../', import.meta.url)).href;
+}
+
 export const files = {
   /** { files: [{ id, name, type, size, share, folder, created_at }], folders: [{ id, name, parent }], used, quota }
    *  share はリンクの鍵（無ければ null）。folder・parent は入っているフォルダの id（一番上なら null） */
@@ -466,8 +471,11 @@ export const files = {
   },
   /** ログインしていない人にも渡せるリンク */
   shareUrl(key) {
-    const base = apiBase ? apiBase.replace(/\/$/, '') + '/' : new URL('../', import.meta.url).href;
-    return new URL('files/view.html?s=' + enc(key), base).href;
+    return webUrl('files/view.html?s=' + enc(key));
+  },
+  /** ブラウザで「ファイル」のフォルダを開くアドレス（アプリの中からブラウザへ移るとき用） */
+  pageUrl(folder) {
+    return webUrl('files/index.html' + (folder ? '#' + enc(folder) : ''));
   },
 };
 

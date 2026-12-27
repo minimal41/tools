@@ -39,6 +39,6 @@ function appApiBase() {
   return 'https://minimal41-tools.vercel.app';
 }
 
-function isAndroidApp() {
+export function isAndroidApp() {
   return typeof window !== 'undefined' && !!window.androidBridge && location.hostname === 'localhost';
 }

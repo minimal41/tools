@@ -4,6 +4,7 @@
  */
 import * as account from '../shared/account.js';
 import { formatSize, canPreview, mediaElement } from './common.js';
+import { openDownloadAll, isDownloading } from './download-all.js';
 
 const $ = (id) => document.getElementById(id);
 const { files } = account;
@@ -72,6 +73,13 @@ function renderPath() {
     render();
   })];
   const here = folderById(current);
+  const inside = items.filter((f) => placeOf(f.folder) === current);
+  const deep = items.filter((f) => placeOf(f.folder) !== current && (!here || trail(f.folder).includes(here)));
+  if (inside.length || deep.length) {
+    acts.push(button('すべてダウンロード', () => openDownloadAll({
+      title: here ? here.name : 'すべてのファイル', folder: current, here: inside, deep,
+    })));
+  }
   if (here) {
     acts.push(button('名前を変える', async () => {
       const name = askName('フォルダの名前', here.name);
@@ -282,7 +290,7 @@ addEventListener('drop', (e) => {
     .filter((i) => i.kind === 'file' && !i.webkitGetAsEntry?.()?.isDirectory)
     .map((i) => i.getAsFile()).filter(Boolean));
 });
-addEventListener('beforeunload', (e) => { if (active) e.preventDefault(); });
+addEventListener('beforeunload', (e) => { if (active || isDownloading()) e.preventDefault(); });
 
 /* ほかの端末で保存したものが、画面に戻ったときに出るようにする */
 document.addEventListener('visibilitychange', () => {
