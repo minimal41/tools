@@ -424,19 +424,7 @@ convertBtn.addEventListener('click', async () => {
       const allBtn = document.createElement('button');
       allBtn.className = 'btn btn-outline download-all';
       allBtn.textContent = `すべて保存（${results.length} 件）`;
-      allBtn.addEventListener('click', () => {
-        // 一覧の一番下から順番に保存する
-        [...results].reverse().forEach((r, i) => {
-          setTimeout(() => {
-            const a = document.createElement('a');
-            a.href = r.url;
-            a.download = r.name;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-          }, i * 300);
-        });
-      });
+      setupSaveAll(allBtn, results);
       resultList.appendChild(allBtn);
     }
 
@@ -3225,7 +3213,87 @@ function saveBlob(blob, name) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+// ─── すべて保存 ───────────────────────────────────────────
+// 一覧の一番下から 1 つずつ、前のファイルを保存し終えてから次に進む。
+// 通常のダウンロードは終わったかどうかをページから知れないので、選んでもらったフォルダへ直接書き込む。
+// それができないブラウザ（Safari・Firefox など）だけ、大きさに応じた間をあけて通常のダウンロードをする。
+let savingAll = false;
+
+function setupSaveAll(btn, list) {
+  let rest = []; // 途中で失敗したときの残り。次に押すと、ここから続ける
+  btn.addEventListener('click', async () => {
+    if (savingAll) { showToast('ほかの「すべて保存」が終わるまでお待ちください'); return; }
+    savingAll = true;
+    const label = btn.textContent;
+    btn.disabled = true;
+    try {
+      let dir = null;
+      if (window.showDirectoryPicker) {
+        try {
+          dir = await window.showDirectoryPicker({ id: 'convrt', mode: 'readwrite', startIn: 'downloads' });
+        } catch (e) {
+          if (e.name === 'AbortError') return; // フォルダを選ばずに閉じた
+          console.warn(e); // フォルダを使えない環境では、通常のダウンロードにする
+        }
+      }
+      if (!rest.length) rest = [...list].reverse();
+      const total = rest.length;
+      while (rest.length) {
+        const { blob, name } = rest[0];
+        btn.textContent = `保存中 ${total - rest.length + 1} / ${total}`;
+        if (dir) {
+          await writeToFolder(dir, blob, name);
+        } else {
+          saveBlob(blob, name);
+          if (rest.length > 1) await new Promise(res => setTimeout(res, 1000 + blob.size / 20000)); // 1 秒 + 20MB につき 1 秒
+        }
+        rest.shift();
+      }
+      showToast(dir ? `「${dir.name}」に ${total} 件保存しました` : `${total} 件のダウンロードを始めました`);
+    } catch (e) {
+      console.error(e);
+      showToast(`${rest[0].name} を保存できませんでした。もう一度押すと、残り ${rest.length} 件を続けます`);
+    } finally {
+      btn.textContent = label;
+      btn.disabled = false;
+      savingAll = false;
+    }
+  });
+}
+
+// 書き込みが終わるまで待つ。同じ名前のファイルがあれば上書きせず、番号を付ける
+async function writeToFolder(dir, blob, name) {
+  const [, base, ext] = /^(.*?)(\.[^.]*)?$/s.exec(name);
+  let free = name;
+  for (let n = 2; await existsIn(dir, free); n++) free = `${base} (${n})${ext || ''}`;
+  const handle = await dir.getFileHandle(free, { create: true });
+  try {
+    const out = await handle.createWritable();
+    try {
+      await out.write(blob);
+      await out.close();
+    } catch (e) {
+      await out.abort().catch(() => {});
+      throw e;
+    }
+  } catch (e) {
+    await dir.removeEntry(free).catch(() => {}); // 上で作った空のファイルを残さない
+    throw e;
+  }
+}
+
+async function existsIn(dir, name) {
+  try {
+    await dir.getFileHandle(name);
+    return true;
+  } catch (e) {
+    if (e.name === 'NotFoundError') return false;
+    if (e.name === 'TypeMismatchError') return true; // 同じ名前のフォルダ
+    throw e;
+  }
 }
 
 function formatWhen(ms) {
@@ -3259,10 +3327,7 @@ async function renderHistory() {
       all.type = 'button';
       all.className = 'btn-dl';
       all.textContent = 'すべて保存';
-      all.addEventListener('click', () => {
-        // 一覧の一番下から順番に保存する
-        [...run.files].reverse().forEach((f, j) => setTimeout(() => saveBlob(f.blob, f.name), j * 300));
-      });
+      setupSaveAll(all, run.files);
       head.appendChild(all);
     }
 
