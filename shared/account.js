@@ -456,13 +456,20 @@ export const files = {
   async move(id, folder) {
     await api('/api/files?move=' + enc(id), { method: 'POST', body: { folder } });
   },
+  /** まとめて移す・削除する（files・folders は id の配列）。フォルダを削除すると、中身もすべて消える */
+  async moveMany({ files: ids = [], folders = [] }, folder) {
+    await api('/api/files?bulk=move', { method: 'POST', body: { files: ids, folders, folder } });
+  },
+  async removeMany({ files: ids = [], folders = [] }) {
+    await api('/api/files?bulk=delete', { method: 'POST', body: { files: ids, folders } });
+  },
   async createFolder(name, parent) {
     return (await api('/api/folders', { method: 'POST', body: { name, parent } })).folder;
   },
   async renameFolder(id, name) {
     return (await api('/api/folders?id=' + enc(id), { method: 'PUT', body: { name } })).folder;
   },
-  /** フォルダを削除する。中身は消えずに 1 つ上の階層へ移る */
+  /** フォルダだけを削除する。中身は消えずに 1 つ上の階層へ移る */
   async removeFolder(id) {
     await api('/api/folders?id=' + enc(id), { method: 'DELETE' });
   },

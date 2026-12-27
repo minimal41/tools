@@ -149,7 +149,7 @@ $('all').addEventListener('close', () => ctrl?.abort());
 export function openDownloadAll({ title, folder, here, deep }) {
   if (ctrl) return;
   source = { here, deep };
-  $('all-title').textContent = `「${title}」をすべてダウンロード`;
+  $('all-title').textContent = `「${title}」をダウンロード`;
   $('all-deep-row').hidden = !deep.length;
   $('all-deep').checked = true;
   // アプリの中では 1 件ごとにブラウザが開いてしまうので、ブラウザで同じフォルダを開いてもらう

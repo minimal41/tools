@@ -9,6 +9,8 @@
  *   POST   /api/files?done=…     送り終えたことの確認（ここで一覧に出るようになる）
  *   POST   /api/files?share=…    リンクを作る・止める  本文 = { on }
  *   POST   /api/files?move=…     フォルダへ移す    本文 = { folder }（一番上なら null）
+ *   POST   /api/files?bulk=move   まとめて移す    本文 = { files: [id], folders: [id], folder }
+ *   POST   /api/files?bulk=delete まとめて削除    本文 = { files: [id], folders: [id] }（フォルダは中身もすべて消す）
  *   DELETE /api/files?id=…       削除
  *
  * 中身は Vercel Blob（非公開ストア）、一覧は Postgres の files テーブルに保存する。
@@ -172,6 +174,59 @@ async function move(req, res, user, id) {
   send(res, 200, { folder });
 }
 
+/* ---------- まとめて操作 ---------- */
+
+const MAX_BULK = 5000;
+const DELETE_BATCH = 500;
+
+function checkIds(list) {
+  if (list === undefined) return [];
+  if (!Array.isArray(list) || list.length > MAX_BULK || list.some((x) => typeof x !== 'string')) {
+    throw httpError(400, 'データの形式が正しくありません。');
+  }
+  return list;
+}
+
+/* 指定したフォルダと、その中にあるすべてのフォルダの id（自分のものだけ） */
+async function folderTree(uid, ids) {
+  if (!ids.length) return [];
+  const { rows } = await db.query(
+    `WITH RECURSIVE t AS (
+         SELECT id FROM folders WHERE uid = $1 AND id = ANY($2)
+         UNION
+         SELECT f.id FROM folders f JOIN t ON f.parent = t.id WHERE f.uid = $1
+       ) SELECT id FROM t`, [uid, ids]);
+  return rows.map((r) => r.id);
+}
+
+async function bulkMove(req, res, user) {
+  const body = await readBody(req);
+  const [files, folders] = [checkIds(body.files), checkIds(body.folders)];
+  const to = await checkFolder(user.uid, body.folder);
+  if (to && (await folderTree(user.uid, folders)).includes(to)) {
+    throw httpError(400, 'フォルダを、そのフォルダ自身の中へは移せません。');
+  }
+  await db.query('UPDATE folders SET parent = $3 WHERE uid = $1 AND id = ANY($2)', [user.uid, folders, to]);
+  await db.query('UPDATE files SET folder = $3 WHERE uid = $1 AND id = ANY($2)', [user.uid, files, to]);
+  send(res, 200, { ok: true });
+}
+
+async function bulkDelete(req, res, user) {
+  const body = await readBody(req);
+  const files = checkIds(body.files);
+  const tree = await folderTree(user.uid, checkIds(body.folders));
+  const { rows } = await db.query(
+    'SELECT id, pathname FROM files WHERE uid = $1 AND (id = ANY($2) OR folder = ANY($3))', [user.uid, files, tree]);
+  // 中身 → 一覧の順に少しずつ消す（途中で失敗しても、残りは一覧に残ってやり直せる）。フォルダは最後
+  for (let i = 0; i < rows.length; i += DELETE_BATCH) {
+    const part = rows.slice(i, i + DELETE_BATCH);
+    await blob.del(part.map((r) => r.pathname));
+    await db.query('DELETE FROM files WHERE uid = $1 AND id = ANY($2)', [user.uid, part.map((r) => r.id)]);
+  }
+  await db.query('DELETE FROM folders WHERE uid = $1 AND id = ANY($2)', [user.uid, tree]);
+  send(res, 200, { files: rows.length, folders: tree.length });
+}
+
 module.exports = route(async (req, res, url) => {
   const q = (k) => url.searchParams.get(k);
 
@@ -200,6 +255,9 @@ module.exports = route(async (req, res, url) => {
     if (q('done')) return finish(res, user, q('done'));
     if (q('share')) return setShare(req, res, user, q('share'));
     if (q('move')) return move(req, res, user, q('move'));
+    if (q('bulk') === 'move') return bulkMove(req, res, user);
+    if (q('bulk') === 'delete') return bulkDelete(req, res, user);
+    if (q('bulk')) throw httpError(400, 'この操作には対応していません。');
     return start(req, res, user);
   }
 

@@ -143,6 +143,46 @@ test('ファイルの保存 API', { skip: !process.env.DATABASE_URL && 'DATABASE
     assert.equal(now.folders.length, 2);
   });
 
+  await t.test('まとめて移動・削除', async () => {
+    const dir = async (name, parent, uid = A) => (await call('POST', '', uid, { name, parent }, folderHandler)).data.folder.id;
+    const bulk = (what, uid, body) => call('POST', '?bulk=' + what, uid, body);
+    const [x, other] = [await dir('x'), await dir('other')];
+    const y = await dir('y', x);
+    const put = async (uid, name, folder) => {
+      const { data } = await call('POST', '', uid, { name, size: 3, folder });
+      store.set(data.pathname, 3);
+      await call('POST', '?done=' + data.id, uid, {});
+      return data;
+    };
+    const [inX, inY, top, keep] = [await put(A, '1', x), await put(A, '2', y), await put(A, '3'), await put(A, '4')];
+    const bDir = await dir('b', null, B);
+    const bFile = await put(B, 'b', bDir);
+
+    // 自分の中へは移せない・他人のものは変わらない
+    assert.equal((await bulk('move', A, { folders: [x], folder: y })).status, 400);
+    assert.equal((await bulk('move', A, { folders: [x], folder: x })).status, 400);
+    assert.equal((await bulk('move', A, { files: [top.id], folder: bDir })).status, 404);
+    assert.equal((await bulk('delete', A, { files: 'x' })).status, 400);
+    assert.equal((await bulk('zzz', A, {})).status, 400);
+    assert.equal((await bulk('move', A, { files: [top.id, bFile.id], folders: [x, bDir], folder: other })).status, 200);
+    let a = (await call('GET', '', A)).data;
+    assert.equal(a.folders.find((f) => f.id === x).parent, other);
+    assert.equal(a.files.find((f) => f.id === top.id).folder, other);
+    let b = (await call('GET', '', B)).data;
+    assert.equal(b.files[0].folder, bDir);
+
+    // フォルダは中のフォルダの中身まで消え、ほかは残る
+    const gone = await bulk('delete', A, { files: [top.id, bFile.id], folders: [x, bDir] });
+    assert.deepEqual(gone.data, { files: 3, folders: 2 });
+    a = (await call('GET', '', A)).data;
+    b = (await call('GET', '', B)).data;
+    assert.equal([inX, inY, top].some((f) => store.has(f.pathname) || a.files.some((z) => z.id === f.id)), false);
+    assert.ok(store.has(keep.pathname) && store.has(bFile.pathname));
+    assert.ok(a.folders.some((f) => f.id === other) && !a.folders.some((f) => [x, y].includes(f.id)));
+    assert.equal(b.files.length + b.folders.filter((f) => f.id === bDir).length, 2);
+    await bulk('delete', B, { folders: [bDir] });
+  });
+
   await t.test('削除すると中身も消える', async () => {
     for (const f of (await call('GET', '', A)).data.files) await call('DELETE', '?id=' + f.id, A);
     assert.equal((await call('GET', '', A)).data.files.length, 0);

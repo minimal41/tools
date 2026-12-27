@@ -34,6 +34,7 @@
       <nav class="path" id="path" aria-label="いま開いているフォルダ"></nav>
       <div class="acts" id="folder-acts"></div>
     </div>
+    <div class="select-bar" id="select-bar" role="group" aria-label="選択したものの操作" hidden></div>
     <ul class="rows" id="list" aria-label="フォルダとファイル" hidden></ul>
     <p class="muted" id="empty" hidden>保存したファイルはまだありません。</p>
     <div>
@@ -49,6 +50,16 @@
     <button class="act" type="button" id="preview-close">閉じる</button>
   </div>
   <div id="preview-body"></div>
+</dialog>
+
+<dialog id="remove" aria-labelledby="remove-title">
+  <p class="name" id="remove-title"></p>
+  <p class="muted" id="remove-info"></p>
+  <div class="choices">
+    <button class="act" type="button" id="remove-keep">フォルダだけ削除（中身は1つ上の階層へ移す）</button>
+    <button class="act danger" type="button" id="remove-all"></button>
+    <button class="act" type="button" id="remove-cancel">やめる</button>
+  </div>
 </dialog>
 
 <dialog id="all" aria-labelledby="all-title">
