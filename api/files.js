@@ -3,6 +3,7 @@
  *
  *   GET    /api/files            自分のファイル・フォルダの一覧と使用量
  *   GET    /api/files?id=…       開く・ダウンロードするための期限つき URL
+ *   GET    /api/files?id=…&from=…&to=…  中身の一部（from 以上 to 未満のバイト。タグの読み取り用）
  *   GET    /api/files?s=…        リンクの鍵から、期限つき URL（ログイン不要）
  *   POST   /api/files            保存の開始        本文 = { name, type, size, folder }
  *   POST   /api/files?upload=…   送り先の URL を発行（shared/blob-client.js が呼ぶ）
@@ -68,6 +69,33 @@ async function findOwn(uid, id, complete) {
   const { rows } = await db.query('SELECT * FROM files WHERE id = $1 AND uid = $2 AND complete = $3', [id, uid, complete]);
   if (!rows.length) throw notFound();
   return rows[0];
+}
+
+const MAX_PART = 3 * MB;   // 関数が返せる量（約 4.5MB）に収める
+
+async function sendPart(res, file, from, to) {
+  if (![from, to].every((n) => /^\d{1,15}$/.test(n || ''))) throw httpError(400, '読み取る範囲が正しくありません。');
+  const [start, end] = [Number(from), Math.min(Number(to), Number(file.size))];
+  if (start >= end || end - start > MAX_PART) throw httpError(400, '読み取る範囲が正しくありません。');
+  const { url } = await readUrls(file.pathname);
+  const got = await fetch(url, { headers: { Range: `bytes=${start}-${end - 1}` } });
+  if (!got.ok) throw httpError(502, 'ファイルの中身を読み取れませんでした。');
+  // 範囲の指定が効かずに全体が返ってきたときは、必要なところまで読んでやめる
+  const skip = got.status === 206 ? 0 : start;
+  const need = skip + (end - start);
+  const chunks = [];
+  let size = 0;
+  for await (const c of got.body) {
+    chunks.push(c);
+    size += c.length;
+    if (size >= need) break;
+  }
+  if (size < need) throw httpError(502, 'ファイルの中身を読み取れませんでした。');
+  res.statusCode = 200;
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(Buffer.concat(chunks).subarray(skip, need));
 }
 
 /* 入れる先のフォルダ。自分のものだけ（一番上なら null） */
@@ -240,7 +268,9 @@ module.exports = route(async (req, res, url) => {
   const user = await requireUser(req);
 
   if (req.method === 'GET' && q('id')) {
-    return send(res, 200, await readUrls((await findOwn(user.uid, q('id'), true)).pathname));
+    const file = await findOwn(user.uid, q('id'), true);
+    if (q('from') !== null) return sendPart(res, file, q('from'), q('to'));
+    return send(res, 200, await readUrls(file.pathname));
   }
 
   if (req.method === 'GET') {

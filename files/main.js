@@ -4,6 +4,7 @@
  */
 import * as account from '../shared/account.js';
 import { formatSize, canPreview, mediaElement } from './common.js';
+import { openInfo } from './info.js';
 import { openDownloadAll, isDownloading } from './download-all.js';
 
 const $ = (id) => document.getElementById(id);
@@ -283,6 +284,9 @@ function row(f) {
   if (!f.share) {
     acts.append(button('リンクを作る', async () => { f.share = await files.share(f.id, true); render(); }));
   }
+  acts.append(button('情報', () => {
+    openInfo(f, ['すべてのファイル', ...trail(f.folder).map((t) => t.name)].join(' / '));
+  }));
   if (folders.length) {
     acts.append(moveSelect(f.name + ' の移動先', [], async (to) => {
       await files.move(f.id, to);

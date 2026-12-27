@@ -264,7 +264,7 @@ export function errorMessage(err) {
 /* ---------- Vercel の API ---------- */
 
 /** ログイン中のユーザーとして Vercel の API を呼ぶ */
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, binary = false } = {}) {
   if (!currentUser) throw Object.assign(new Error('ログインしていません。'), { code: 'tools/not-logged-in' });
   const token = await currentUser.getIdToken();
   let res;
@@ -280,6 +280,7 @@ async function api(path, { method = 'GET', body } = {}) {
   } catch (e) {
     throw Object.assign(new Error('保存用のサーバー（Vercel）に接続できませんでした。'), { code: 'tools/api-unreachable' });
   }
+  if (res.ok && binary) return res.arrayBuffer();
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const fallback = res.status === 413
@@ -447,6 +448,10 @@ export const files = {
   /** 開く・ダウンロードするための、期限つきの URL：{ url, download } */
   async open(id) {
     return api('/api/files?id=' + enc(id));
+  },
+  /** 中身の一部（from 以上 to 未満のバイト。1 回に 3MB まで）を ArrayBuffer で返す */
+  async read(id, from, to) {
+    return api(`/api/files?id=${enc(id)}&from=${from}&to=${to}`, { binary: true });
   },
   /** リンクを作る（on = true）・止める（false）。戻り値はリンクの鍵か null */
   async share(id, on) {
