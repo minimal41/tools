@@ -1,7 +1,7 @@
 /*
  * Vercel の Postgres（Vercel Marketplace の Neon）への接続。
  * Vercel で Storage を接続すると DATABASE_URL（または POSTGRES_URL）が自動で設定される。
- * テーブル（sites: サイトメーカー / decks: スライド / fonts・font_chunks: スライドに追加したフォント）は最初のリクエストで自動作成する。
+ * テーブル（sites: サイトメーカー / decks: スライド / fonts・font_chunks: スライドに追加したフォント / files: ファイルの一覧。中身は Vercel Blob）は最初のリクエストで自動作成する。
  */
 const { Pool } = require('pg');
 
@@ -58,6 +58,19 @@ const SCHEMA = `
     data        bytea NOT NULL,
     PRIMARY KEY (uid, name, seq)
   );
+
+  CREATE TABLE IF NOT EXISTS files (
+    id          text PRIMARY KEY,
+    uid         text NOT NULL,
+    name        text NOT NULL,
+    type        text NOT NULL DEFAULT '',
+    size        bigint NOT NULL,
+    pathname    text NOT NULL,
+    share       text UNIQUE,
+    complete    boolean NOT NULL DEFAULT false,
+    created_at  timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX IF NOT EXISTS files_uid_created_idx ON files (uid, created_at DESC);
 `;
 
 async function query(text, params) {

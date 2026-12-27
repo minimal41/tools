@@ -2,11 +2,14 @@
   "name": "tools",
   "private": true,
   "description": "Tools — static pages plus Vercel serverless API (api/)",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "test": "node --test sheetbase/test/run.js"
+    "test": "node --test sheetbase/test/run.js api/_test/files.test.js"
   },
   "dependencies": {
+    "@vercel/blob": "^3.0.1",
     "firebase-admin": "^12.7.0",
     "pg": "^8.13.1"
   }

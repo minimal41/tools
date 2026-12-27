@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<title>ファイル</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="wrap">
+  <p class="muted" id="state" role="status">読み込み中…</p>
+  <div id="media"></div>
+  <div class="row" id="info" hidden>
+    <div class="info">
+      <span class="name" id="name"></span>
+      <p class="muted" id="size"></p>
+    </div>
+    <a class="btn" id="download">ダウンロード</a>
+  </div>
+</main>
+<script type="module">
+import { sharedFile } from '../shared/account.js';
+import { formatSize, mediaElement } from './common.js';
+
+const $ = (id) => document.getElementById(id);
+try {
+  const file = await sharedFile(new URLSearchParams(location.search).get('s') || '-');
+  document.title = file.name;
+  $('name').textContent = file.name;
+  $('size').textContent = formatSize(file.size);
+  $('download').href = file.download;
+  const media = mediaElement(file, () => {
+    $('media').replaceChildren();
+    $('state').textContent = 'この形式はここで表示できません。ダウンロードして開いてください。';
+    $('state').hidden = false;
+  });
+  if (media) $('media').append(media);
+  $('state').hidden = true;
+  $('info').hidden = false;
+} catch (e) {
+  $('state').textContent = e.message;
+}
+</script>
+</body>
+</html>

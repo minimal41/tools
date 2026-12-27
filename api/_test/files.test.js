@@ -1,0 +1,113 @@
+/* api/files.js のテスト。Blob とログインは簡単な代わりを使う。DATABASE_URL の Postgres が必要（無ければ飛ばす） */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { Readable } = require('node:stream');
+
+const stub = (path, exports) => {
+  const id = require.resolve(path);
+  require.cache[id] = { id, filename: id, loaded: true, exports };
+};
+const store = new Map();
+class BlobNotFoundError extends Error {}
+stub('@vercel/blob', {
+  BlobNotFoundError,
+  head: async (p) => { if (!store.has(p)) throw new BlobNotFoundError(); return { size: store.get(p) }; },
+  del: async (p) => { for (const x of [].concat(p)) store.delete(x); },
+  issueSignedToken: async (o) => ({
+    clientSigningToken: 'k', validUntil: o.validUntil,
+    delegationToken: Buffer.from(JSON.stringify({ storeId: 'store_x', ...o })).toString('base64url') + '.sig',
+  }),
+  presignUrl: async (t, o) => ({ presignedUrl: 'https://x.private.blob.vercel-storage.com/' + encodeURI(o.pathname) + '?sig=1' }),
+  getDownloadUrl: (u) => u + '&download=1',
+});
+const { httpError } = require('../_lib/auth');
+stub('../_lib/auth', {
+  httpError,
+  requireUser: async (req) => {
+    if (!req.headers.authorization) throw httpError(401, 'ログインしていません。');
+    return { uid: req.headers.authorization.slice(7) };
+  },
+});
+process.env.BLOB_STORE_ID = 'store_x';
+process.env.FILES_QUOTA_MB = '100';
+const handler = require('../files');
+
+async function call(method, path, uid, body) {
+  const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
+  Object.assign(req, { method, url: '/api/files' + path, headers: uid ? { authorization: 'Bearer ' + uid } : {} });
+  let out;
+  const res = { setHeader() {}, end: (s) => { out = s; } };
+  await handler(req, res);
+  return { status: res.statusCode, data: out ? JSON.parse(out) : null };
+}
+
+const run = 'u' + Date.now();
+const [A, B] = [run + 'a', run + 'b'];
+const MB = 1024 * 1024;
+
+async function save(uid, name, type, size, actual = size) {
+  const { status, data } = await call('POST', '', uid, { name, type, size });
+  assert.equal(status, 200, data.error);
+  store.set(data.pathname, actual);
+  return { ...data, done: await call('POST', '?done=' + data.id, uid, {}) };
+}
+
+test('ファイルの保存 API', { skip: !process.env.DATABASE_URL && 'DATABASE_URL がありません' }, async (t) => {
+  await t.test('ログインしていないと使えない', async () => {
+    assert.equal((await call('GET', '')).status, 401);
+    assert.equal((await call('POST', '', null, { name: 'a', size: 1 })).status, 401);
+  });
+
+  await t.test('小さい書類はリンクにならず、本人だけが使える', async () => {
+    const f = await save(A, '資料 #1/最終?.pdf', 'application/pdf', 1000);
+    assert.equal(f.done.data.file.share, null);
+    assert.equal(f.done.data.file.name, '資料 #1/最終?.pdf');
+    assert.match(f.pathname, /\/資料 _1_最終_\.pdf$/);
+    assert.equal((await call('GET', '', B)).data.files.length, 0);
+    assert.equal((await call('GET', '?id=' + f.id, B)).status, 404);
+    assert.equal((await call('POST', '?share=' + f.id, B, { on: true })).status, 404);
+    assert.equal((await call('DELETE', '?id=' + f.id, B)).status, 404);
+    assert.match((await call('GET', '?id=' + f.id, A)).data.download, /download=1/);
+  });
+
+  await t.test('動画と大きいファイルは自動でリンクになり、止められる', async () => {
+    const v = await save(A, 'a.mp4', 'video/mp4', 5000);
+    const big = await save(A, 'b.zip', 'application/zip', 20 * MB);
+    assert.ok(big.done.data.file.share);
+    const key = v.done.data.file.share;
+    const open = await call('GET', '?s=' + key);
+    assert.equal(open.data.name, 'a.mp4');
+    assert.equal(open.data.id, undefined);
+    assert.equal((await call('POST', '?share=' + v.id, A, { on: false })).data.share, null);
+    assert.equal((await call('GET', '?s=' + key)).status, 404);
+    assert.notEqual((await call('POST', '?share=' + v.id, A, { on: true })).data.share, key);
+  });
+
+  await t.test('送り先は、本人が始めたファイルの場所だけ', async () => {
+    const { data } = await call('POST', '', A, { name: '会議メモ.txt', type: 'text/plain', size: 10 });
+    const ask = (pathname) => ({ type: 'blob.generate-presigned-url', payload: { pathname, multipart: false, clientPayload: null } });
+    assert.equal((await call('POST', '?upload=' + data.id, B, ask(data.pathname))).status, 404);
+    assert.equal((await call('POST', '?upload=' + data.id, A, ask('files/other'))).status, 400);
+    const ok = await call('POST', '?upload=' + data.id, A, ask(data.pathname));
+    assert.equal(ok.status, 200, ok.data.error);
+    assert.ok(ok.data.presignedUrlPayload.signature);
+    assert.equal(ok.data.presignedUrlPayload.params['vercel-blob-maximum-size-in-bytes'], '10');
+    assert.equal(JSON.stringify(ok.data).includes('clientSigningToken'), false);
+    assert.equal((await call('POST', '?done=' + data.id, A, {})).status, 409);
+    await call('DELETE', '?id=' + data.id, A);
+  });
+
+  await t.test('大きさが違うもの・空・上限を超えるものは保存しない', async () => {
+    const f = await save(A, 'c.bin', '', 10, 999);
+    assert.equal(f.done.status, 400);
+    assert.equal(store.has(f.pathname), false);
+    assert.equal((await call('POST', '', A, { name: 'e', size: 0 })).status, 400);
+    assert.equal((await call('POST', '', A, { name: 'big', size: 90 * MB })).status, 413);
+  });
+
+  await t.test('削除すると中身も消える', async () => {
+    for (const f of (await call('GET', '', A)).data.files) await call('DELETE', '?id=' + f.id, A);
+    assert.equal((await call('GET', '', A)).data.files.length, 0);
+    assert.equal(store.size, 0);
+  });
+});

@@ -1,0 +1,196 @@
+/*
+ * ファイルの保存 API（Vercel サーバーレス関数）
+ *
+ *   GET    /api/files            自分のファイル一覧と使用量
+ *   GET    /api/files?id=…       開く・ダウンロードするための期限つき URL
+ *   GET    /api/files?s=…        リンクの鍵から、期限つき URL（ログイン不要）
+ *   POST   /api/files            保存の開始        本文 = { name, type, size }
+ *   POST   /api/files?upload=…   送り先の URL を発行（shared/blob-client.js が呼ぶ）
+ *   POST   /api/files?done=…     送り終えたことの確認（ここで一覧に出るようになる）
+ *   POST   /api/files?share=…    リンクを作る・止める  本文 = { on }
+ *   DELETE /api/files?id=…       削除
+ *
+ * 中身は Vercel Blob（非公開ストア）、一覧は Postgres の files テーブルに保存する。
+ * 関数が受け取れるのは約 4MB までなので、中身はブラウザから Blob へ直接送る。
+ */
+const { randomBytes } = require('node:crypto');
+const blob = require('@vercel/blob');
+const { handleUploadPresigned } = require('@vercel/blob/client');
+const { requireUser, httpError } = require('./_lib/auth');
+const db = require('./_lib/db');
+const { send, readBody, route, iso } = require('./_lib/http');
+
+const MB = 1024 * 1024;
+const URL_MS = 6 * 60 * 60 * 1000;    // 発行する URL の期限（長い動画の再生・遅い回線での送信に足りる長さ）
+const LINK_FROM = 20 * MB;            // これ以上の大きさのファイルと動画は、自動でリンクにする
+const TYPE_RE = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/;
+
+const quota = () => (Number(process.env.FILES_QUOTA_MB) || 1024) * MB;
+const newKey = (bytes) => randomBytes(bytes).toString('hex');
+const notFound = () => httpError(404, 'ファイルが見つかりませんでした。');
+
+const toFile = (r) => ({
+  id: r.id, name: r.name, type: r.type, size: Number(r.size), share: r.share, created_at: iso(r.created_at),
+});
+
+function checkBlobConfig() {
+  if (!process.env.BLOB_READ_WRITE_TOKEN && !process.env.BLOB_STORE_ID) {
+    throw httpError(500, 'サーバーの設定が不足しています（Vercel Blob のストアが接続されていません）。');
+  }
+}
+
+/* 保存場所の名前。URL の区切りになる文字だけ置き換える（ダウンロードしたときのファイル名になる） */
+function safeName(name) {
+  let s = name.toWellFormed().replace(/[\u0000-\u001f\u007f/\\?#%"<>|*:]/g, '_').replace(/^\.+/, '_');
+  if (s.length > 150) {
+    const ext = (s.match(/\.[^.]{1,10}$/) || [''])[0];
+    s = (s.slice(0, 150 - ext.length) + ext).toWellFormed();
+  }
+  return s || 'file';
+}
+
+/*
+ * URL に署名するための鍵。@vercel/blob 3.0.1 は日本語を含む pathname に限定した鍵を読めない（文字化けして弾く）ので、
+ * 鍵は '*' で受け取り、URL の署名のほうで 1 つのファイルに限定する。鍵そのものはブラウザに渡さないこと。
+ */
+const signingKey = (operation, limits) => blob.issueSignedToken({ pathname: '*', operations: [operation], ...limits });
+
+async function readUrls(pathname) {
+  const token = await signingKey('get', { validUntil: Date.now() + URL_MS });
+  const { presignedUrl } = await blob.presignUrl(token, { operation: 'get', pathname, access: 'private' });
+  return { url: presignedUrl, download: blob.getDownloadUrl(presignedUrl) };
+}
+
+async function findOwn(uid, id, complete) {
+  const { rows } = await db.query('SELECT * FROM files WHERE id = $1 AND uid = $2 AND complete = $3', [id, uid, complete]);
+  if (!rows.length) throw notFound();
+  return rows[0];
+}
+
+/* 送信が途中で終わったままのものを片付ける */
+async function sweep(uid) {
+  const { rows } = await db.query(
+    `SELECT id, pathname FROM files WHERE uid = $1 AND NOT complete AND created_at < now() - interval '1 day'`, [uid]);
+  if (!rows.length) return;
+  await blob.del(rows.map((r) => r.pathname));
+  await db.query('DELETE FROM files WHERE uid = $1 AND id = ANY($2)', [uid, rows.map((r) => r.id)]);
+}
+
+async function start(req, res, user) {
+  checkBlobConfig();
+  const body = await readBody(req);
+  const name = String(body.name || '').normalize('NFC').trim().slice(0, 255);
+  const size = body.size;
+  if (!name) throw httpError(400, 'ファイル名がありません。');
+  if (!Number.isSafeInteger(size) || size < 0) throw httpError(400, 'ファイルの大きさが正しくありません。');
+  if (size === 0) throw httpError(400, '空のファイルは保存できません。');
+  const type = TYPE_RE.test(body.type) ? body.type.slice(0, 100) : 'application/octet-stream';
+
+  await sweep(user.uid).catch((e) => console.error(e));
+
+  const id = newKey(12);
+  const pathname = `files/${user.uid}/${id}/${safeName(name)}`;
+  const { rowCount } = await db.query(
+    `INSERT INTO files (id, uid, name, type, size, pathname)
+       SELECT $1, $2, $3, $4, $5::bigint, $6
+        WHERE (SELECT COALESCE(sum(size), 0) FROM files WHERE uid = $2) + $5::bigint <= $7::bigint`,
+    [id, user.uid, name, type, size, pathname, quota()]);
+  if (!rowCount) throw httpError(413, `保存できる合計（${Math.round(quota() / MB)}MB）を超えます。不要なファイルを削除してください。`);
+  send(res, 200, { id, pathname, type });
+}
+
+async function issueUpload(req, res, user, id) {
+  checkBlobConfig();
+  const file = await findOwn(user.uid, id, false);
+  const body = await readBody(req);
+  if (body.type !== 'blob.generate-presigned-url' || body.payload?.pathname !== file.pathname) {
+    throw httpError(400, 'データの形式が正しくありません。');
+  }
+  const limits = {
+    validUntil: Date.now() + URL_MS,
+    maximumSizeInBytes: Number(file.size),
+    allowedContentTypes: [file.type],
+  };
+  const result = await handleUploadPresigned({
+    body,
+    request: req,
+    webhookPublicKey: 'unused',   // 完了の通知（webhook）は使わず、?done= で確かめる
+    getSignedToken: async () => ({
+      token: await signingKey('put', limits),
+      urlOptions: limits,
+    }),
+  });
+  send(res, 200, result);
+}
+
+async function finish(res, user, id) {
+  const file = await findOwn(user.uid, id, false);
+  let head;
+  try {
+    head = await blob.head(file.pathname);
+  } catch (e) {
+    if (e instanceof blob.BlobNotFoundError) throw httpError(409, 'ファイルを送り終えていません。');
+    throw e;
+  }
+  if (head.size !== Number(file.size)) {
+    await blob.del(file.pathname);
+    await db.query('DELETE FROM files WHERE id = $1', [id]);
+    throw httpError(400, 'ファイルを正しく保存できませんでした。もう一度お試しください。');
+  }
+  const link = file.type.startsWith('video/') || head.size >= LINK_FROM;
+  const { rows } = await db.query(
+    'UPDATE files SET complete = true, share = $2 WHERE id = $1 RETURNING *', [id, link ? newKey(16) : null]);
+  if (!rows.length) throw notFound();
+  send(res, 200, { file: toFile(rows[0]) });
+}
+
+async function setShare(req, res, user, id) {
+  const { on } = await readBody(req);
+  const { rows } = await db.query(
+    `UPDATE files SET share = CASE WHEN $3::boolean THEN COALESCE(share, $4) END
+      WHERE id = $1 AND uid = $2 AND complete RETURNING share`,
+    [id, user.uid, on === true, newKey(16)]);
+  if (!rows.length) throw notFound();
+  send(res, 200, { share: rows[0].share });
+}
+
+module.exports = route(async (req, res, url) => {
+  const q = (k) => url.searchParams.get(k);
+
+  if (req.method === 'GET' && q('s')) {
+    const { rows } = await db.query('SELECT * FROM files WHERE share = $1 AND complete', [q('s')]);
+    if (!rows.length) throw httpError(404, 'このリンクは使えません。止められたか、ファイルが削除されています。');
+    const { name, type, size } = toFile(rows[0]);
+    return send(res, 200, { name, type, size, ...await readUrls(rows[0].pathname) });
+  }
+
+  const user = await requireUser(req);
+
+  if (req.method === 'GET' && q('id')) {
+    return send(res, 200, await readUrls((await findOwn(user.uid, q('id'), true)).pathname));
+  }
+
+  if (req.method === 'GET') {
+    const { rows } = await db.query('SELECT * FROM files WHERE uid = $1 AND complete ORDER BY created_at DESC', [user.uid]);
+    const files = rows.map(toFile);
+    return send(res, 200, { files, used: files.reduce((n, f) => n + f.size, 0), quota: quota() });
+  }
+
+  if (req.method === 'POST') {
+    if (q('upload')) return issueUpload(req, res, user, q('upload'));
+    if (q('done')) return finish(res, user, q('done'));
+    if (q('share')) return setShare(req, res, user, q('share'));
+    return start(req, res, user);
+  }
+
+  if (req.method === 'DELETE') {
+    const { rows } = await db.query('SELECT pathname FROM files WHERE id = $1 AND uid = $2', [q('id'), user.uid]);
+    if (!rows.length) throw notFound();
+    await blob.del(rows[0].pathname);   // 先に中身を消す（失敗したら一覧に残り、やり直せる）
+    await db.query('DELETE FROM files WHERE id = $1', [q('id')]);
+    return send(res, 200, { ok: true });
+  }
+
+  res.setHeader('Allow', 'GET, POST, DELETE, OPTIONS');
+  throw httpError(405, 'この操作には対応していません。');
+});

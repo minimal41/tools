@@ -402,6 +402,68 @@ export const fonts = {
   },
 };
 
+/* ---------- ファイル ---------- */
+
+export const files = {
+  /** { files: [{ id, name, type, size, share, created_at }], used, quota }（share はリンクの鍵。無ければ null） */
+  async list() {
+    return api('/api/files');
+  },
+  /**
+   * 保存。中身はサーバーの関数を通さず、ブラウザから Vercel Blob へ直接送る（大きな動画も送れる）。
+   * onProgress(0〜100)、signal で中止できる。
+   */
+  async upload(file, { onProgress, signal } = {}) {
+    const { id, pathname, type } = await api('/api/files', {
+      method: 'POST',
+      body: { name: file.name, type: file.type, size: file.size },
+    });
+    try {
+      signal?.throwIfAborted();
+      const { uploadPresigned } = await import('./blob-client.js');
+      const token = await currentUser.getIdToken();
+      await uploadPresigned(pathname, file, {
+        access: 'private',
+        contentType: type,
+        handleUploadUrl: new URL(apiBase.replace(/\/$/, '') + '/api/files?upload=' + enc(id), location.href).href,
+        headers: { Authorization: 'Bearer ' + token },
+        multipart: file.size > 20 * 1024 * 1024,   // 大きいファイルは分割して送り、失敗した部分だけ送り直す
+        abortSignal: signal,
+        onUploadProgress: onProgress && ((e) => onProgress(e.percentage)),
+      });
+      signal?.throwIfAborted();
+      return (await api('/api/files?done=' + enc(id), { method: 'POST', body: {} })).file;
+    } catch (e) {
+      await files.remove(id).catch(() => {}); // 途中のものを残さない（残っても1日後に片付く）
+      throw e;
+    }
+  },
+  /** 開く・ダウンロードするための、期限つきの URL：{ url, download } */
+  async open(id) {
+    return api('/api/files?id=' + enc(id));
+  },
+  /** リンクを作る（on = true）・止める（false）。戻り値はリンクの鍵か null */
+  async share(id, on) {
+    return (await api('/api/files?share=' + enc(id), { method: 'POST', body: { on } })).share;
+  },
+  async remove(id) {
+    await api('/api/files?id=' + enc(id), { method: 'DELETE' });
+  },
+  /** ログインしていない人にも渡せるリンク */
+  shareUrl(key) {
+    const base = apiBase ? apiBase.replace(/\/$/, '') + '/' : new URL('../', import.meta.url).href;
+    return new URL('files/view.html?s=' + enc(key), base).href;
+  },
+};
+
+/** リンクの鍵からファイルの情報を得る（ログイン不要）：{ name, type, size, url, download } */
+export async function sharedFile(key) {
+  const res = await fetch(apiBase.replace(/\/$/, '') + '/api/files?s=' + enc(key));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || 'ファイルを開けませんでした。');
+  return data;
+}
+
 /* ---------- チェックリスト ---------- */
 
 // Firestore の users/{uid}/checklists/{id} に保存する（firestore.rules で本人だけが読み書きできる）

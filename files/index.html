@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>ファイル</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <a class="home" href="../index.html">← Tools</a>
+  <header>
+    <h1>ファイル</h1>
+    <div class="acct" data-tools-account></div>
+  </header>
+
+  <p class="muted" id="state" role="status">読み込み中…</p>
+  <p id="login" hidden><a class="btn" id="login-link">ログインして使う</a></p>
+
+  <div id="app" class="wrap" style="padding:0;width:100%" hidden>
+    <section class="drop" id="drop">
+      <button class="btn" id="pick" type="button">ファイルを選んで保存</button>
+      <input type="file" id="input" multiple hidden>
+      <p class="muted">ここにドラッグしても保存できます。動画と 20MB 以上のファイルは自動でリンクになり、<br>リンクを知っている人はログインしなくても開けます（あとで止められます）。</p>
+    </section>
+    <ul class="rows" id="queue" aria-label="保存中のファイル" hidden></ul>
+    <p class="error" id="error" role="alert" hidden></p>
+    <ul class="rows" id="list" aria-label="保存したファイル" hidden></ul>
+    <p class="muted" id="empty" hidden>保存したファイルはまだありません。</p>
+    <div>
+      <div class="bar"><i id="used-bar"></i></div>
+      <p class="muted" id="used"></p>
+    </div>
+  </div>
+</div>
+
+<dialog id="preview" aria-labelledby="preview-name">
+  <div class="row">
+    <span class="name" id="preview-name"></span>
+    <button class="act" type="button" id="preview-close">閉じる</button>
+  </div>
+  <div id="preview-body"></div>
+</dialog>
+
+<script type="module" src="../shared/account-badge.js"></script>
+<script type="module" src="main.js"></script>
+</body>
+</html>
