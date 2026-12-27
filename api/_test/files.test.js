@@ -31,13 +31,14 @@ stub('../_lib/auth', {
 process.env.BLOB_STORE_ID = 'store_x';
 process.env.FILES_QUOTA_MB = '100';
 const handler = require('../files');
+const folderHandler = require('../folders');
 
-async function call(method, path, uid, body) {
+async function call(method, path, uid, body, fn = handler) {
   const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
   Object.assign(req, { method, url: '/api/files' + path, headers: uid ? { authorization: 'Bearer ' + uid } : {} });
   let out;
   const res = { setHeader() {}, end: (s) => { out = s; } };
-  await handler(req, res);
+  await fn(req, res);
   return { status: res.statusCode, data: out ? JSON.parse(out) : null };
 }
 
@@ -103,6 +104,43 @@ test('ファイルの保存 API', { skip: !process.env.DATABASE_URL && 'DATABASE
     assert.equal(store.has(f.pathname), false);
     assert.equal((await call('POST', '', A, { name: 'e', size: 0 })).status, 400);
     assert.equal((await call('POST', '', A, { name: 'big', size: 90 * MB })).status, 413);
+  });
+
+  await t.test('フォルダ：作成・保存先・移動・名前の変更・削除', async () => {
+    const dir = (method, path, uid, body) => call(method, path, uid, body, folderHandler);
+    const a = (await dir('POST', '', A, { name: ' 旅行 ' })).data.folder;
+    const b = (await dir('POST', '', A, { name: '写真', parent: a.id })).data.folder;
+    const c = (await dir('POST', '', A, { name: '夏', parent: b.id })).data.folder;
+    assert.equal(a.name, '旅行');
+    assert.equal((await dir('POST', '', A, { name: ' ' })).status, 400);
+
+    const { data } = await call('POST', '', A, { name: 'x.png', type: 'image/png', size: 5, folder: b.id });
+    store.set(data.pathname, 5);
+    assert.equal((await call('POST', '?done=' + data.id, A, {})).data.file.folder, b.id);
+
+    // 他人のフォルダには作れない・入れられない・変えられない
+    assert.equal((await dir('POST', '', B, { name: 'x', parent: a.id })).status, 404);
+    assert.equal((await call('POST', '', B, { name: 'x', size: 1, folder: a.id })).status, 404);
+    assert.equal((await dir('PUT', '?id=' + a.id, B, { name: 'x' })).status, 404);
+    assert.equal((await dir('DELETE', '?id=' + a.id, B)).status, 404);
+    const own = (await dir('POST', '', B, { name: 'B' })).data.folder;
+    assert.equal((await call('POST', '?move=' + data.id, A, { folder: own.id })).status, 404);
+    assert.equal((await call('POST', '?move=' + data.id, B, { folder: own.id })).status, 404);
+
+    assert.equal((await dir('PUT', '?id=' + a.id, A, { name: '旅行 2026' })).data.folder.name, '旅行 2026');
+    const find = async () => {
+      const { files, folders } = (await call('GET', '', A)).data;
+      return { file: files.find((f) => f.id === data.id), folders };
+    };
+    // 途中のフォルダを消すと、中身は1つ上へ
+    await dir('DELETE', '?id=' + b.id, A);
+    let now = await find();
+    assert.equal(now.file.folder, a.id);
+    assert.equal(now.folders.find((f) => f.id === c.id).parent, a.id);
+    assert.equal((await call('POST', '?move=' + data.id, A, { folder: null })).data.folder, null);
+    now = await find();
+    assert.equal(now.file.folder, null);
+    assert.equal(now.folders.length, 2);
   });
 
   await t.test('削除すると中身も消える', async () => {

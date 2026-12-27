@@ -405,7 +405,8 @@ export const fonts = {
 /* ---------- ファイル ---------- */
 
 export const files = {
-  /** { files: [{ id, name, type, size, share, created_at }], used, quota }（share はリンクの鍵。無ければ null） */
+  /** { files: [{ id, name, type, size, share, folder, created_at }], folders: [{ id, name, parent }], used, quota }
+   *  share はリンクの鍵（無ければ null）。folder・parent は入っているフォルダの id（一番上なら null） */
   async list() {
     return api('/api/files');
   },
@@ -413,10 +414,10 @@ export const files = {
    * 保存。中身はサーバーの関数を通さず、ブラウザから Vercel Blob へ直接送る（大きな動画も送れる）。
    * onProgress(0〜100)、signal で中止できる。
    */
-  async upload(file, { onProgress, signal } = {}) {
+  async upload(file, { folder = null, onProgress, signal } = {}) {
     const { id, pathname, type } = await api('/api/files', {
       method: 'POST',
-      body: { name: file.name, type: file.type, size: file.size },
+      body: { name: file.name, type: file.type, size: file.size, folder },
     });
     try {
       signal?.throwIfAborted();
@@ -445,6 +446,20 @@ export const files = {
   /** リンクを作る（on = true）・止める（false）。戻り値はリンクの鍵か null */
   async share(id, on) {
     return (await api('/api/files?share=' + enc(id), { method: 'POST', body: { on } })).share;
+  },
+  /** フォルダへ移す（folder = null で一番上） */
+  async move(id, folder) {
+    await api('/api/files?move=' + enc(id), { method: 'POST', body: { folder } });
+  },
+  async createFolder(name, parent) {
+    return (await api('/api/folders', { method: 'POST', body: { name, parent } })).folder;
+  },
+  async renameFolder(id, name) {
+    return (await api('/api/folders?id=' + enc(id), { method: 'PUT', body: { name } })).folder;
+  },
+  /** フォルダを削除する。中身は消えずに 1 つ上の階層へ移る */
+  async removeFolder(id) {
+    await api('/api/folders?id=' + enc(id), { method: 'DELETE' });
   },
   async remove(id) {
     await api('/api/files?id=' + enc(id), { method: 'DELETE' });

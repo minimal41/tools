@@ -30,7 +30,11 @@
     </section>
     <ul class="rows" id="queue" aria-label="保存中のファイル" hidden></ul>
     <p class="error" id="error" role="alert" hidden></p>
-    <ul class="rows" id="list" aria-label="保存したファイル" hidden></ul>
+    <div class="row">
+      <nav class="path" id="path" aria-label="いま開いているフォルダ"></nav>
+      <div class="acts" id="folder-acts"></div>
+    </div>
+    <ul class="rows" id="list" aria-label="フォルダとファイル" hidden></ul>
     <p class="muted" id="empty" hidden>保存したファイルはまだありません。</p>
     <div>
       <div class="bar"><i id="used-bar"></i></div>

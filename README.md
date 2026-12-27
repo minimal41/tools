@@ -120,7 +120,7 @@ npm run apk        # → app/android/app/build/outputs/apk/debug/app-debug.apk
 | ギター譜 | Cloud Firestore（`users/{uid}/guitarTabs/{id}`。曲の中身は `data` に JSON 文字列で保存） |
 | スライド | Vercel（`api/decks.js` → Postgres の `decks` テーブル） |
 | スライドに追加したフォント | Vercel（`api/fonts.js` → Postgres の `fonts`・`font_chunks` テーブル） |
-| ファイル | Vercel（中身は Vercel Blob の非公開ストア、一覧は `api/files.js` → Postgres の `files` テーブル） |
+| ファイル | Vercel（中身は Vercel Blob の非公開ストア、一覧は `api/files.js`・`api/folders.js` → Postgres の `files`・`folders` テーブル） |
 | ログインの控え | Vercel（`api/session.js` → ブラウザの Cookie。データベースは使わない） |
 
 ブラウザは Firebase の ID トークンを付けて `/api/sites`・`/api/decks`・`/api/fonts` を呼び、サーバー側でトークンを検証して本人のデータだけを返します。
@@ -140,7 +140,7 @@ npm run apk        # → app/android/app/build/outputs/apk/debug/app-debug.apk
 2. プロジェクトの **Storage** →「Create Database」から **Neon（Postgres）** を作成してプロジェクトに接続する。
    region は **Singapore（`ap-southeast-1`）**。API（`api/`）も `vercel.json` でシンガポール（`sin1`）で動かしているので、
    region を変えるときは `vercel.json` の `regions` も合わせて変える。Auth と Realtime はオフでよい（ログインは Firebase で行う）。
-   `DATABASE_URL` が自動で設定されます。テーブル（`sites`・`decks`・`fonts`・`font_chunks`・`files`）は最初のアクセス時に自動作成されます。
+   `DATABASE_URL` が自動で設定されます。テーブル（`sites`・`decks`・`fonts`・`font_chunks`・`files`・`folders`）は最初のアクセス時に自動作成されます。
 3. **Settings → Environment Variables** に `FIREBASE_PROJECT_ID`（Firebase のプロジェクト ID）を追加して、再デプロイする。
 4. 「ファイル」を使うには、**Storage** →「Create Database」→ **Blob** で、アクセスを **Private** にしたストアを作成してプロジェクトに接続し、再デプロイする
    （Private / Public は作成後に変えられない）。接続用の環境変数は自動で設定されます。
@@ -171,6 +171,8 @@ npm run apk        # → app/android/app/build/outputs/apk/debug/app-debug.apk
 ### ファイル
 
 - 中身はブラウザから Vercel Blob へ直接送るので、関数の上限（約 4MB）を超える動画も保存できます。
+- フォルダを作って整理できます（フォルダの中にフォルダも作れる）。フォルダを開いて保存するとその中に入り、あとから「移動」もできます。
+  フォルダを削除しても中身は消えず、1つ上の階層へ移ります。
 - ストアは非公開です。ダウンロードのたびに、本人確認をしたうえで 6 時間だけ使える URL を発行します。
 - **動画と 20MB 以上のファイルは、保存すると自動でリンク（`files/view.html?s=…`）ができます。**
   リンクを知っている人は、ログインしなくても再生・ダウンロードできます。リンクは一覧から止められ、ほかのファイルにも作れます

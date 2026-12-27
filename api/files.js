@@ -1,13 +1,14 @@
 /*
  * ファイルの保存 API（Vercel サーバーレス関数）
  *
- *   GET    /api/files            自分のファイル一覧と使用量
+ *   GET    /api/files            自分のファイル・フォルダの一覧と使用量
  *   GET    /api/files?id=…       開く・ダウンロードするための期限つき URL
  *   GET    /api/files?s=…        リンクの鍵から、期限つき URL（ログイン不要）
- *   POST   /api/files            保存の開始        本文 = { name, type, size }
+ *   POST   /api/files            保存の開始        本文 = { name, type, size, folder }
  *   POST   /api/files?upload=…   送り先の URL を発行（shared/blob-client.js が呼ぶ）
  *   POST   /api/files?done=…     送り終えたことの確認（ここで一覧に出るようになる）
  *   POST   /api/files?share=…    リンクを作る・止める  本文 = { on }
+ *   POST   /api/files?move=…     フォルダへ移す    本文 = { folder }（一番上なら null）
  *   DELETE /api/files?id=…       削除
  *
  * 中身は Vercel Blob（非公開ストア）、一覧は Postgres の files テーブルに保存する。
@@ -30,7 +31,7 @@ const newKey = (bytes) => randomBytes(bytes).toString('hex');
 const notFound = () => httpError(404, 'ファイルが見つかりませんでした。');
 
 const toFile = (r) => ({
-  id: r.id, name: r.name, type: r.type, size: Number(r.size), share: r.share, created_at: iso(r.created_at),
+  id: r.id, name: r.name, type: r.type, size: Number(r.size), share: r.share, folder: r.folder, created_at: iso(r.created_at),
 });
 
 function checkBlobConfig() {
@@ -67,6 +68,14 @@ async function findOwn(uid, id, complete) {
   return rows[0];
 }
 
+/* 入れる先のフォルダ。自分のものだけ（一番上なら null） */
+async function checkFolder(uid, folder) {
+  if (!folder) return null;
+  const { rows } = await db.query('SELECT id FROM folders WHERE id = $1 AND uid = $2', [String(folder), uid]);
+  if (!rows.length) throw httpError(404, 'フォルダが見つかりませんでした。');
+  return rows[0].id;
+}
+
 /* 送信が途中で終わったままのものを片付ける */
 async function sweep(uid) {
   const { rows } = await db.query(
@@ -86,15 +95,16 @@ async function start(req, res, user) {
   if (size === 0) throw httpError(400, '空のファイルは保存できません。');
   const type = TYPE_RE.test(body.type) ? body.type.slice(0, 100) : 'application/octet-stream';
 
+  const folder = await checkFolder(user.uid, body.folder);
   await sweep(user.uid).catch((e) => console.error(e));
 
   const id = newKey(12);
   const pathname = `files/${user.uid}/${id}/${safeName(name)}`;
   const { rowCount } = await db.query(
-    `INSERT INTO files (id, uid, name, type, size, pathname)
-       SELECT $1, $2, $3, $4, $5::bigint, $6
+    `INSERT INTO files (id, uid, name, type, size, pathname, folder)
+       SELECT $1, $2, $3, $4, $5::bigint, $6, $8
         WHERE (SELECT COALESCE(sum(size), 0) FROM files WHERE uid = $2) + $5::bigint <= $7::bigint`,
-    [id, user.uid, name, type, size, pathname, quota()]);
+    [id, user.uid, name, type, size, pathname, quota(), folder]);
   if (!rowCount) throw httpError(413, `保存できる合計（${Math.round(quota() / MB)}MB）を超えます。不要なファイルを削除してください。`);
   send(res, 200, { id, pathname, type });
 }
@@ -154,6 +164,14 @@ async function setShare(req, res, user, id) {
   send(res, 200, { share: rows[0].share });
 }
 
+async function move(req, res, user, id) {
+  const folder = await checkFolder(user.uid, (await readBody(req)).folder);
+  const { rowCount } = await db.query(
+    'UPDATE files SET folder = $3 WHERE id = $1 AND uid = $2 AND complete', [id, user.uid, folder]);
+  if (!rowCount) throw notFound();
+  send(res, 200, { folder });
+}
+
 module.exports = route(async (req, res, url) => {
   const q = (k) => url.searchParams.get(k);
 
@@ -172,14 +190,16 @@ module.exports = route(async (req, res, url) => {
 
   if (req.method === 'GET') {
     const { rows } = await db.query('SELECT * FROM files WHERE uid = $1 AND complete ORDER BY created_at DESC', [user.uid]);
+    const folders = (await db.query('SELECT id, name, parent FROM folders WHERE uid = $1', [user.uid])).rows;
     const files = rows.map(toFile);
-    return send(res, 200, { files, used: files.reduce((n, f) => n + f.size, 0), quota: quota() });
+    return send(res, 200, { files, folders, used: files.reduce((n, f) => n + f.size, 0), quota: quota() });
   }
 
   if (req.method === 'POST') {
     if (q('upload')) return issueUpload(req, res, user, q('upload'));
     if (q('done')) return finish(res, user, q('done'));
     if (q('share')) return setShare(req, res, user, q('share'));
+    if (q('move')) return move(req, res, user, q('move'));
     return start(req, res, user);
   }
 

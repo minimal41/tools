@@ -9,6 +9,8 @@ const $ = (id) => document.getElementById(id);
 const { files } = account;
 
 let items = [];
+let folders = [];
+let current = null;   // 開いているフォルダの id（一番上なら null）。アドレスの # に入れ、ブラウザの「戻る」で戻れるようにする
 let quota = 0;
 let uid = null;
 
@@ -35,12 +37,108 @@ function button(label, onClick, className = 'act') {
   return b;
 }
 
+/* ---------- フォルダ ---------- */
+
+const folderById = (id) => folders.find((f) => f.id === id);
+/** 入っているフォルダ。フォルダがもう無ければ一番上にあるものとして扱う（見えなくならないように） */
+const placeOf = (id) => (folderById(id) ? id : null);
+const byName = (a, b) => a.name.localeCompare(b.name, 'ja', { numeric: true });
+
+/** 一番上から順に、そのフォルダまでの道 */
+function trail(id) {
+  const out = [];
+  for (let f = folderById(id); f && !out.includes(f); f = folderById(f.parent)) out.unshift(f);
+  return out;
+}
+
+function askName(title, value = '') {
+  const name = prompt(title, value);
+  return name === null ? null : name.trim();
+}
+
+function renderPath() {
+  const path = trail(current);
+  const nodes = path.map((f, i) => (i === path.length - 1
+    ? el('span', { textContent: f.name })
+    : el('a', { href: '#' + f.id, textContent: f.name })));
+  $('path').replaceChildren(path.length
+    ? el('a', { href: '#', textContent: 'すべてのファイル' })
+    : el('span', { textContent: 'すべてのファイル' }), ...nodes);
+
+  const acts = [button('フォルダを作る', async () => {
+    const name = askName('新しいフォルダの名前');
+    if (!name) return;
+    folders.push(await files.createFolder(name, current));
+    render();
+  })];
+  const here = folderById(current);
+  if (here) {
+    acts.push(button('名前を変える', async () => {
+      const name = askName('フォルダの名前', here.name);
+      if (!name || name === here.name) return;
+      here.name = (await files.renameFolder(here.id, name)).name;
+      render();
+    }), button('フォルダを削除', async () => {
+      if (!confirm(`フォルダ「${here.name}」を削除しますか？ 中のファイルは消えずに、1つ上の階層へ移ります。`)) return;
+      await files.removeFolder(here.id);
+      items.forEach((f) => { if (f.folder === here.id) f.folder = here.parent; });
+      folders.forEach((f) => { if (f.parent === here.id) f.parent = here.parent; });
+      folders = folders.filter((f) => f !== here);
+      history.replaceState(null, '', '#' + (placeOf(here.parent) || ''));
+      openFromHash();
+    }, 'act danger'));
+  }
+  $('folder-acts').replaceChildren(...acts);
+}
+
+function folderRow(folder) {
+  const n = items.filter((f) => f.folder === folder.id).length + folders.filter((f) => f.parent === folder.id).length;
+  const link = el('a', { href: '#' + folder.id, className: 'name' });
+  link.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4.5l2 2H19a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+  link.append(el('span', { textContent: folder.name }));
+  return el('li', {}, el('div', { className: 'row' }, link, el('span', { className: 'muted', textContent: n ? n + ' 件' : '空' })));
+}
+
+/** 「移動」：選ぶとすぐに移る */
+function moveSelect(f) {
+  const select = el('select', { className: 'act' }, el('option', { textContent: '移動…', value: '' }));
+  select.setAttribute('aria-label', f.name + ' の移動先');
+  const targets = folders.map((x) => ({ id: x.id, name: trail(x.id).map((t) => t.name).join(' / ') })).sort(byName);
+  for (const t of [{ id: 'top', name: 'すべてのファイル（一番上）' }, ...targets]) {
+    if (t.id !== (placeOf(f.folder) || 'top')) select.append(el('option', { value: t.id, textContent: t.name }));
+  }
+  select.addEventListener('change', async () => {
+    const to = select.value === 'top' ? null : select.value;
+    select.disabled = true;
+    showError('');
+    try {
+      await files.move(f.id, to);
+      f.folder = to;
+    } catch (e) { showError(account.errorMessage(e)); }
+    render();
+  });
+  return select;
+}
+
+function openFromHash() {
+  current = placeOf(location.hash.slice(1));
+  showError('');
+  render();
+}
+addEventListener('hashchange', () => { if (uid) openFromHash(); });
+
 /* ---------- 一覧 ---------- */
 
 function render() {
-  $('list').replaceChildren(...items.map(row));
-  $('list').hidden = !items.length;
-  $('empty').hidden = !!items.length;
+  renderPath();
+  const rows = [
+    ...folders.filter((f) => placeOf(f.parent) === current).sort(byName).map(folderRow),
+    ...items.filter((f) => placeOf(f.folder) === current).map(row),
+  ];
+  $('list').replaceChildren(...rows);
+  $('list').hidden = !rows.length;
+  $('empty').hidden = !!rows.length;
+  $('empty').textContent = current ? 'このフォルダは空です。' : '保存したファイルはまだありません。';
   const used = items.reduce((n, f) => n + f.size, 0);
   $('used').textContent = `${formatSize(used)} / ${formatSize(quota)} を使用中`;
   $('used-bar').style.width = Math.min(100, quota ? used / quota * 100 : 0) + '%';
@@ -57,6 +155,7 @@ function row(f) {
   if (!f.share) {
     acts.append(button('リンクを作る', async () => { f.share = await files.share(f.id, true); render(); }));
   }
+  if (folders.length) acts.append(moveSelect(f));
   acts.append(button('削除', async () => {
     if (!confirm(`「${f.name}」を削除しますか？ どの端末からも開けなくなります。`)) return;
     await files.remove(f.id);
@@ -90,7 +189,9 @@ function row(f) {
 async function load() {
   const data = await files.list();
   items = data.files;
+  folders = data.folders;
   quota = data.quota;
+  current = placeOf(location.hash.slice(1));
   render();
 }
 
@@ -118,6 +219,7 @@ let active = 0;
 /** 1つずつ順番に送る */
 function enqueue(fileList) {
   showError('');
+  const folder = current;   // 送っている間にほかのフォルダを開いても、選んだときのフォルダに入れる
   for (const file of fileList) {
     const ctrl = new AbortController();
     const status = el('p', { className: 'muted', textContent: `${formatSize(file.size)}・待っています` });
@@ -138,6 +240,7 @@ function enqueue(fileList) {
       try {
         ctrl.signal.throwIfAborted();
         const saved = await files.upload(file, {
+          folder,
           signal: ctrl.signal,
           onProgress: (p) => {
             if (settled || ctrl.signal.aborted) return;
@@ -194,6 +297,7 @@ if (!account.isConfigured) $('state').textContent = 'アカウント機能が設
 else account.onUserChanged(async (user) => {
   uid = user?.uid ?? null;
   items = [];
+  folders = [];
   $('app').hidden = true;
   $('login').hidden = !!user;
   $('state').hidden = false;
