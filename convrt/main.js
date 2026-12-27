@@ -425,7 +425,8 @@ convertBtn.addEventListener('click', async () => {
       allBtn.className = 'btn btn-outline download-all';
       allBtn.textContent = `すべて保存（${results.length} 件）`;
       allBtn.addEventListener('click', () => {
-        results.forEach((r, i) => {
+        // 一覧の一番下から順番に保存する
+        [...results].reverse().forEach((r, i) => {
           setTimeout(() => {
             const a = document.createElement('a');
             a.href = r.url;
@@ -3259,7 +3260,8 @@ async function renderHistory() {
       all.className = 'btn-dl';
       all.textContent = 'すべて保存';
       all.addEventListener('click', () => {
-        run.files.forEach((f, j) => setTimeout(() => saveBlob(f.blob, f.name), j * 300));
+        // 一覧の一番下から順番に保存する
+        [...run.files].reverse().forEach((f, j) => setTimeout(() => saveBlob(f.blob, f.name), j * 300));
       });
       head.appendChild(all);
     }
