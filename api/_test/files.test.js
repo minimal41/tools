@@ -39,7 +39,7 @@ async function call(method, path, uid, body, fn = handler) {
   let out;
   const res = { setHeader() {}, end: (s) => { out = s; } };
   await fn(req, res);
-  return { status: res.statusCode, data: out ? JSON.parse(out) : null };
+  return { status: res.statusCode, data: Buffer.isBuffer(out) ? out.toString() : out ? JSON.parse(out) : null };
 }
 
 const run = 'u' + Date.now();
@@ -141,6 +141,28 @@ test('ファイルの保存 API', { skip: !process.env.DATABASE_URL && 'DATABASE
     now = await find();
     assert.equal(now.file.folder, null);
     assert.equal(now.folders.length, 2);
+  });
+
+  await t.test('中身の一部を読む', async (t2) => {
+    const f = await save(A, '曲.mp3', 'audio/mpeg', 10);
+    const real = globalThis.fetch;
+    t2.after(() => { globalThis.fetch = real; });
+    const all = Buffer.from('0123456789');
+    let ranged = true;
+    globalThis.fetch = async (url, { headers }) => {
+      const [, a, b] = /bytes=(\d+)-(\d+)/.exec(headers.Range);
+      return ranged ? new Response(all.subarray(+a, +b + 1), { status: 206 }) : new Response(all);
+    };
+    const read = (range, uid = A) => call('GET', `?id=${f.id}&${range}`, uid);
+    assert.equal((await read('from=2&to=5')).data, '234');
+    assert.equal((await read('from=7&to=99')).data, '789');
+    ranged = false;                         // 範囲の指定が効かなくても同じ結果になる
+    assert.equal((await read('from=2&to=5')).data, '234');
+    for (const bad of ['from=5&to=5', 'from=-1&to=3', 'from=0', 'from=x&to=3', 'from=10&to=12']) {
+      assert.equal((await read(bad)).status, 400, bad);
+    }
+    assert.equal((await read('from=0&to=3', B)).status, 404);
+    await call('DELETE', '?id=' + f.id, A);
   });
 
   await t.test('まとめて移動・削除', async () => {

@@ -1,7 +1,7 @@
 /*
  * MP3 の ID3 タグを読む（ブラウザ版で使う。Android アプリでは端末が読み取った情報を使う）
  *
- * readTags(file) → { title, artist, album, albumArtist, track, disc, year, picture: Blob | null }
+ * readTags(file) → { title, artist, album, albumArtist, track, disc, year, genre, composer, bpm, picture: Blob | null }
  *
  * - ID3v2.2 / 2.3 / 2.4（文字コード ISO-8859-1・UTF-16・UTF-8）と、末尾の ID3v1 に対応
  * - 日本の古いソフトで書かれた「Shift_JIS のまま ISO-8859-1 扱い」のタグも読めるようにする
@@ -168,6 +168,9 @@ function parseV2(buf) {
     track: firstNumber(pick('TRCK', 'TRK')),
     disc: firstNumber(pick('TPOS', 'TPA')),
     year: firstNumber(pick('TDRC', 'TYER', 'TYE', 'TDOR')),
+    genre: pick('TCON', 'TCO').replace(/^\(\d+\)(?=.)/, '').replace(/^\(?\d+\)?$/, ''), // 「(17)Rock」→「Rock」。番号だけなら出さない
+    composer: pick('TCOM', 'TCM'),
+    bpm: firstNumber(pick('TBPM', 'TBP')),
     picture: cover ? cover.blob : null,
   };
 }
@@ -190,7 +193,7 @@ function parseV1(buf) {
 }
 
 export async function readTags(file) {
-  const out = { title: '', artist: '', album: '', albumArtist: '', track: 0, disc: 0, year: 0, picture: null };
+  const out = { title: '', artist: '', album: '', albumArtist: '', track: 0, disc: 0, year: 0, genre: '', composer: '', bpm: 0, picture: null };
   try {
     const head = new Uint8Array(await file.slice(0, 10).arrayBuffer());
     if (head[0] === 0x49 && head[1] === 0x44 && head[2] === 0x33 && head[3] >= 2 && head[3] <= 4) { // "ID3"

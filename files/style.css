@@ -80,6 +80,11 @@ a.name svg { flex: none; width: 20px; height: 20px; margin-top: 2px; }
 .choices .danger { border-color: var(--danger); color: var(--danger); }
 #remove { width: min(460px, 94vw); }
 #remove p { margin: 0 0 6px; }
+#info { width: min(560px, 94vw); }
+#info-art { display: block; width: 180px; max-height: 240px; object-fit: contain; margin: 0 auto 14px; border-radius: 8px; }
+#info-list { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0 0 10px; }
+#info-list dt { color: var(--muted); font-size: .85rem; max-width: 9em; }
+#info-list dd { margin: 0; overflow-wrap: anywhere; }
 .all-options { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-bottom: 12px; }
 .all-options select { max-width: 100%; }
 .all-list { margin: 0 0 8px; padding: 0 12px 0 3em; border: 1px solid var(--line); border-radius: 8px; max-height: 42dvh; overflow-y: auto; }
