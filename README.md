@@ -202,4 +202,5 @@ npm run apk        # → app/android/app/build/outputs/apk/debug/app-debug.apk
 Convrt は直近3回分、席替えは直近10回分を、そのブラウザの中にだけ保存します（外部には送信しません）。
 
 - Convrt：変換したファイルそのもの（IndexedDB）。一覧から再保存・削除できます。
+  「すべて保存」は、変換結果・履歴とも一覧の一番下から順番に保存します。
 - 席替え：座席表と入力内容（localStorage）。「表示」でその時の座席表と入力に戻り、PDF・Excel 保存もできます。
