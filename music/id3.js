@@ -1,7 +1,9 @@
 /*
- * MP3 の ID3 タグを読む（ブラウザ版で使う。Android アプリでは端末が読み取った情報を使う）
+ * MP3 の ID3 タグを読む（ブラウザ版と、Android アプリで端末が情報を読めなかった曲で使う）
  *
  * readTags(file) → { title, artist, album, albumArtist, track, disc, year, genre, composer, bpm, picture: Blob | null }
+ *
+ * readHeadTags(response) → 同じ形。fetch した曲の先頭だけを読む（ID3v2 が無ければ null）
  *
  * - ID3v2.2 / 2.3 / 2.4（文字コード ISO-8859-1・UTF-16・UTF-8）と、末尾の ID3v1 に対応
  * - 日本の古いソフトで書かれた「Shift_JIS のまま ISO-8859-1 扱い」のタグも読めるようにする
@@ -208,4 +210,35 @@ export async function readTags(file) {
     } catch { /* なし */ }
   }
   return out;
+}
+
+const HEAD_MAX = 64 * 1024 * 1024; // これより大きいタグは読まない
+
+/** fetch した曲の先頭にある ID3v2 だけを読む（タグの終わりまで来たら、残りの音声は読まずにやめる） */
+export async function readHeadTags(response) {
+  const reader = response.body.getReader();
+  const chunks = [];
+  let got = 0;
+  let need = 10;
+  let sized = false;
+  try {
+    while (got < need) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      got += value.length;
+      if (!sized && got >= 10) {
+        const h = new Uint8Array(await new Blob(chunks).slice(0, 10).arrayBuffer());
+        if (h[0] !== 0x49 || h[1] !== 0x44 || h[2] !== 0x33) return null; // "ID3"
+        need = 10 + syncsafe(h, 6);
+        if (need > HEAD_MAX) return null;
+        sized = true;
+      }
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+  if (!sized) return null;
+  if (got < need) throw new Error('タグを最後まで読めませんでした。');
+  return readTags(new Blob(chunks).slice(0, need));
 }

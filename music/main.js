@@ -2,7 +2,8 @@
  * Music — 端末の音楽（MP3 など）をオフラインで再生する
  *
  * ■ Android アプリ（Tools の APK）で開いたとき
- *   端末に入っている音楽ファイルをすべて一覧にする（MediaStore。曲名・アーティスト・アルバムは ID3 タグから）。
+ *   端末に入っている音楽ファイルをすべて一覧にする（MediaStore。曲名・アーティスト・アルバムは ID3 タグから。
+ *   Android が読めなかった曲は、このページ（id3.js）でファイルから直接読む）。
  *   再生はアプリの中の再生サービス（MusicPlayer プラグイン）が行うので、画面を消しても・ほかのアプリに
  *   切り替えても止まらず、通知・ロック画面・イヤホンのボタンで操作できる。
  *
@@ -10,7 +11,7 @@
  *   「曲を追加」で選んだファイル・フォルダを、このブラウザの中（IndexedDB）に保存して再生する。
  *   タグはこのページ（id3.js）で読む。通信がなくても再生できる。
  */
-import { readTags } from './id3.js';
+import { readTags, readHeadTags } from './id3.js';
 
 const $ = (id) => document.getElementById(id);
 const collator = new Intl.Collator('ja', { numeric: true, sensitivity: 'base' });
@@ -137,7 +138,7 @@ const edits = {
   },
   apply(raw) {
     const e = this.data[raw.id];
-    return e ? { ...raw, ...e, edited: true, albumEdited: 'album' in e || 'albumArtist' in e } : raw;
+    return e ? { ...raw, ...e, edited: true, albumEdited: !!raw.albumEdited || 'album' in e || 'albumArtist' in e } : raw;
   },
 };
 
@@ -450,7 +451,9 @@ class NativeEngine {
   static item(t) {
     return {
       id: t.id, uri: t.uri, title: t.title, artist: t.artist || UNKNOWN_ARTIST,
-      album: t.album, albumArtist: t.albumArtist, albumId: t.albumId || '',
+      album: t.album, albumArtist: t.albumArtist,
+      // 自分で読んだ曲の albumId はフォルダのもの（別の曲の画像になる）なので渡さない
+      albumId: t.recovered ? '' : t.albumId || '',
     };
   }
   async setQueue(tracks, index, { play = true, position = 0 } = {}) {
@@ -861,6 +864,8 @@ const webStore = {
       if (rec) { rec.duration = duration; s.put(rec); }
     }).catch(() => {});
   },
+  async putArt(key, blob) { return this.tx(['art'], 'readwrite', (t) => { t.objectStore('art').put(blob, key); }); },
+  async removeArt(keys) { return this.tx(['art'], 'readwrite', (t) => { for (const k of keys) t.objectStore('art').delete(k); }); },
   async remove(ids) {
     return this.tx(['tracks', 'files'], 'readwrite', (t) => {
       for (const id of ids) { t.objectStore('tracks').delete(id); t.objectStore('files').delete(id); }
@@ -2297,6 +2302,92 @@ async function restoreQueue() {
 
 let lastScan = 0;
 
+/*
+ * Android が情報を読めなかった曲は、ファイルの ID3 タグをこのページで直接読む。
+ * Android はタグ全体が 3MB を超える（大きなジャケット画像が入っている）と丸ごと読み飛ばし、
+ * アーティストが「<unknown>」、曲名がファイル名、アルバムがフォルダ名になる。
+ * 読んだ結果は端末に覚えておき（music.tags）、ファイルが変わったときだけ読み直す。
+ */
+const fileTags = {
+  data: (() => { try { return JSON.parse(localStorage.getItem('music.tags') || '{}') || {}; } catch { return {}; } })(),
+  save() { try { localStorage.setItem('music.tags', JSON.stringify(this.data)); } catch { /* なし */ } },
+  sig: (raw) => `${raw.modified}:${raw.size}`,
+  artKey: (id) => 'n' + id,
+  /** まだ読んでいない、Android が読めなかった曲か */
+  needs(raw) { return isUnknown(raw.artist) && this.data[raw.id]?.sig !== this.sig(raw); },
+  apply(raw) {
+    const c = this.data[raw.id];
+    if (!c?.tags || !isUnknown(raw.artist) || c.sig !== this.sig(raw)) return raw;
+    return { ...raw, ...c.tags, recovered: true, albumEdited: !!c.tags.album, hasArt: !!c.hasArt };
+  },
+  /** 端末から無くなった曲の分を片づける */
+  prune(raws) {
+    const ids = new Set(raws.map((r) => r.id));
+    const gone = Object.keys(this.data).filter((id) => !ids.has(id));
+    if (!gone.length) return;
+    for (const id of gone) delete this.data[id];
+    this.save();
+    webStore.removeArt(gone.map(this.artKey)).catch(() => {});
+  },
+};
+
+/** ジャケットを一覧用の大きさ（600px まで）に縮める */
+async function shrinkArt(blob) {
+  const bmp = await createImageBitmap(blob);
+  const k = Math.min(1, 600 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bmp.width * k));
+  c.height = Math.max(1, Math.round(bmp.height * k));
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('画像を縮められませんでした'))), 'image/jpeg', 0.88));
+}
+
+let recovering = false;
+
+async function recoverTags() {
+  if (recovering) return;
+  recovering = true;
+  const tried = new Set(); // 読めなかったファイルは、次に読み込み直すときにまた試す
+  let found = false, shown = Date.now();
+  const show = () => {
+    fileTags.save();
+    if (!found) return;
+    found = false;
+    shown = Date.now();
+    const before = new Set(lib.raw.filter((r) => r.recovered).map((r) => r.id));
+    setLibrary(lib.raw.map((r) => (r.recovered ? r : fileTags.apply(r))));
+    // 「画像なし」と覚えたアルバムに画像のある曲が入ったら、取り直す
+    for (const t of lib.tracks) if (t.hasArt && !before.has(t.id)) artCache.delete(t.albumKey);
+    afterLibraryChange();
+  };
+  try {
+    for (;;) {
+      const raw = lib.raw.find((r) => !r.recovered && !tried.has(r.id) && fileTags.needs(r));
+      if (!raw) break;
+      tried.add(raw.id);
+      try {
+        const res = await fetch(native.Cap.convertFileSrc(raw.uri));
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const t = await readHeadTags(res);
+        const tags = {};
+        for (const f of EDIT_FIELDS) if (t?.[f]) tags[f] = t[f];
+        const any = Object.keys(tags).length > 0 || !!t?.picture;
+        let hasArt = false;
+        if (t?.picture) {
+          try { await webStore.putArt(fileTags.artKey(raw.id), await shrinkArt(t.picture)); hasArt = true; } catch { /* 画像だけあきらめる */ }
+        }
+        fileTags.data[raw.id] = { sig: fileTags.sig(raw), tags: any ? tags : null, hasArt };
+        if (any) found = true;
+      } catch { /* 読めなければ Android の情報のまま */ }
+      if (Date.now() - shown > 3000) show();
+    }
+    show();
+  } finally {
+    recovering = false;
+  }
+}
+
 async function scan(showToast = false) {
   if (!native || scanning) return;
   scanning = true;
@@ -2307,7 +2398,8 @@ async function scan(showToast = false) {
     if (!granted) { setLibrary([]); return; }
     const { tracks } = await native.Library.scan();
     const before = lib.tracks.length;
-    setLibrary(tracks);
+    fileTags.prune(tracks);
+    setLibrary(tracks.map((t) => fileTags.apply(t)));
     lastScan = Date.now();
     if (showToast) toast(`${lib.tracks.length} 曲を読み込みました` + (lib.tracks.length > before && before ? `（${lib.tracks.length - before} 曲 増えました）` : ''));
   } catch (e) {
@@ -2318,6 +2410,7 @@ async function scan(showToast = false) {
     shownId = undefined;
     updatePlayerUI();
   }
+  recoverTags(); // 待たない（読めた曲から表示を直す）
 }
 
 async function requestPermission() {
@@ -2574,8 +2667,18 @@ async function start() {
     document.body.classList.add('native');
     engine = new NativeEngine(native.Player);
     artBackend = async (t) => {
-      const { path } = await native.Library.artwork({ uri: t.uri, albumId: t.albumId || '', key: t.albumId ? undefined : 't' + t.id });
-      return path ? native.Cap.convertFileSrc(path) : null;
+      const own = async (x) => {
+        const blob = await webStore.art(fileTags.artKey(x.id)).catch(() => null);
+        return blob ? URL.createObjectURL(blob) : null;
+      };
+      const mine = t.hasArt ? await own(t) : null;
+      if (mine) return mine;
+      const byId = t.albumId && !t.recovered;
+      const { path } = await native.Library.artwork({ uri: t.uri, albumId: byId ? t.albumId : '', key: byId ? undefined : 't' + t.id });
+      if (path) return native.Cap.convertFileSrc(path);
+      // 同じアルバムに、自分で読んだ画像のある曲があればそれを使う
+      const other = lib.albumByKey.get(t.albumKey)?.tracks.find((x) => x.hasArt && x.id !== t.id);
+      return other ? own(other) : null;
     };
     $('addBtn').setAttribute('aria-label', '読み込み直す');
     $('addBtn').title = '読み込み直す';

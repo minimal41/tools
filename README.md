@@ -79,7 +79,7 @@ npm run apk        # → app/android/app/build/outputs/apk/debug/app-debug.apk
 | | Android アプリ | ブラウザ |
 | --- | --- | --- |
 | 曲の一覧 | 端末の音楽ファイルをすべて自動で表示（`MusicLibraryPlugin.java`、MediaStore。初回に「音楽とオーディオ」の許可が必要） | 「＋」から選んだファイル・フォルダをブラウザ（IndexedDB）に保存 |
-| タグ | Android がファイルの ID3 タグから読んだ曲名・アーティスト・アルバム・トラック番号 | `music/id3.js` で ID3v1 / v2.2〜2.4 を読む（Shift_JIS のタグにも対応） |
+| タグ | Android がファイルの ID3 タグから読んだ曲名・アーティスト・アルバム・トラック番号。Android が読めなかった曲（タグ全体が 3MB を超えるなど）は `music/id3.js` でファイルから直接読む（結果は `localStorage` の `music.tags`、ジャケットは IndexedDB に保存） | `music/id3.js` で ID3v1 / v2.2〜2.4 を読む（Shift_JIS のタグにも対応） |
 | ジャケット | 曲に埋め込まれた画像（APIC）を取り出してアプリのキャッシュに保存 | 同じく APIC をブラウザに保存 |
 | 再生 | 再生サービス（`PlaybackService.java`、Media3）。画面を消しても・ほかのアプリを開いても続き、通知・ロック画面・イヤホンのボタンで操作できる | `<audio>` と Media Session |
 
