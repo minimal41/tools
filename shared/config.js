@@ -36,7 +36,7 @@ export const apiBase = isAndroidApp() ? appApiBase() : '';
  * 保存用の API は公開している Vercel のアドレスへ送る。
  */
 function appApiBase() {
-  return 'https://tools-three-bay-66.vercel.app';
+  return 'https://minimal41-tools.vercel.app';
 }
 
 function isAndroidApp() {
